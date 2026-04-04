@@ -8,8 +8,8 @@ pub enum RespType<'a> {
     SimpleString(&'a [u8]),
     SimpleError(&'a [u8]),
     Integer(i64),
-    BulkString(&'a [u8]),
-    Array(Vec<Self>),
+    BulkString(Option<&'a [u8]>),
+    Array(Option<Vec<Self>>),
     Null,
     Boolean(bool),
     Double(OrderedFloat<f64>),
@@ -43,23 +43,24 @@ impl RespParser {
             Integer(integer) => {
                 format!(":{integer}\r\n",)
             }
-            BulkString(bulk_string) => {
-                format!(
+            BulkString(bulk_string) => match bulk_string {
+                Some(x) => format!(
                     "${}\r\n{}\r\n",
-                    bulk_string.len(),
-                    bulk_string.iter().map(|&x| x as char).collect::<String>()
-                )
-            }
-            Array(array) => {
-                format!(
+                    x.len(),
+                    x.iter().map(|&x| x as char).collect::<String>()
+                ),
+                None => "$-1\r\n".into(),
+            },
+            Array(array) => match array {
+                Some(x) => format!(
                     "*{}\r\n{}",
-                    array.len(),
-                    array
-                        .iter()
+                    x.len(),
+                    x.iter()
                         .map(Self::encode)
                         .fold(String::new(), |acc, x| { acc + &x })
-                )
-            }
+                ),
+                None => "*-1\r\n".into(),
+            },
             Null => "_\r\n".to_string(),
             Boolean(boolean) => {
                 format!("#{}\r\n", if *boolean { 't' } else { 'f' })
@@ -203,14 +204,14 @@ impl RespParser {
                     .ok()?;
 
                 if length.is_negative() {
-                    return Some((Null, first_crlf_pos + 2));
+                    return Some((BulkString(None), first_crlf_pos + 2));
                 }
 
                 let final_idx = first_crlf_pos + length as usize + 2;
 
                 let data = &resp[first_crlf_pos + 2..final_idx];
 
-                Some((BulkString(data), final_idx + 2))
+                Some((BulkString(Some(data)), final_idx + 2))
             }
             b'*' => {
                 let first_crlf_pos = Self::find_crfl_position(resp)?;
@@ -220,7 +221,7 @@ impl RespParser {
                     .ok()?;
 
                 if number_of_elements.is_negative() {
-                    return Some((Null, first_crlf_pos + 2));
+                    return Some((Array(None), first_crlf_pos + 2));
                 }
 
                 let mut array = Vec::with_capacity(number_of_elements as usize);
@@ -236,7 +237,7 @@ impl RespParser {
                     element_begin_idx += next_element_begin_idx;
                 }
 
-                Some((Array(array), element_begin_idx))
+                Some((Array(Some(array)), element_begin_idx))
             }
             b'_' => Some((Null, 3)),
             b'#' => Some((Boolean(resp[1] == b't'), 4)),
@@ -460,12 +461,12 @@ mod tests {
         let empty_bulk_string = b"$0\r\n\r\n";
         let decoded = RespParser::decode(empty_bulk_string);
 
-        assert_eq!(decoded, Some(BulkString(b"")));
+        assert_eq!(decoded, Some(BulkString(Some(b""))));
     }
 
     #[test]
     fn test_encode_empty_bulk_string() {
-        let empty_bulk_string = BulkString(b"");
+        let empty_bulk_string = BulkString(Some(b""));
         let encoded = RespParser::encode(&empty_bulk_string);
 
         assert_eq!(encoded, "$0\r\n\r\n");
@@ -476,12 +477,12 @@ mod tests {
         let bulk_string = b"$5\r\nhello\r\n";
         let decoded = RespParser::decode(bulk_string);
 
-        assert_eq!(decoded, Some(BulkString(b"hello")));
+        assert_eq!(decoded, Some(BulkString(Some(b"hello"))));
     }
 
     #[test]
     fn test_encode_bulk_string() {
-        let bulk_string = BulkString(b"hello");
+        let bulk_string = BulkString(Some(b"hello"));
         let encoded = RespParser::encode(&bulk_string);
 
         assert_eq!(encoded, "$5\r\nhello\r\n");
@@ -492,12 +493,12 @@ mod tests {
         let empty_array = b"*0\r\n";
         let decoded = RespParser::decode(empty_array);
 
-        assert_eq!(decoded, Some(Array(Vec::new())));
+        assert_eq!(decoded, Some(Array(Some(Vec::new()))));
     }
 
     #[test]
     fn test_encode_empty_array() {
-        let empty_array = Array(Vec::new());
+        let empty_array = Array(Some(Vec::new()));
         let encoded = RespParser::encode(&empty_array);
 
         assert_eq!(encoded, "*0\r\n");
@@ -510,13 +511,19 @@ mod tests {
 
         assert_eq!(
             decoded,
-            Some(Array(vec![BulkString(b"hello"), BulkString(b"world")]))
+            Some(Array(Some(vec![
+                BulkString(Some(b"hello")),
+                BulkString(Some(b"world"))
+            ])))
         );
     }
 
     #[test]
     fn test_encode_array() {
-        let array = Array(vec![BulkString(b"hello"), BulkString(b"world")]);
+        let array = Array(Some(vec![
+            BulkString(Some(b"hello")),
+            BulkString(Some(b"world")),
+        ]));
         let encoded = RespParser::encode(&array);
 
         assert_eq!(encoded, "*2\r\n$5\r\nhello\r\n$5\r\nworld\r\n");
@@ -637,8 +644,8 @@ mod tests {
             Some(Map(BTreeMap::from([(
                 SimpleString(b"key-popularity"),
                 Map(BTreeMap::from([
-                    (BulkString(b"a"), Double(0.1923.into())),
-                    (BulkString(b"b"), Double(0.0012.into())),
+                    (BulkString(Some(b"a")), Double(0.1923.into())),
+                    (BulkString(Some(b"b")), Double(0.0012.into())),
                 ])),
             )])))
         )
@@ -649,8 +656,8 @@ mod tests {
         let map = Map(BTreeMap::from([(
             SimpleString(b"key-popularity"),
             Map(BTreeMap::from([
-                (BulkString(b"a"), Double(0.1923.into())),
-                (BulkString(b"b"), Double(0.0012.into())),
+                (BulkString(Some(b"a")), Double(0.1923.into())),
+                (BulkString(Some(b"b")), Double(0.0012.into())),
             ])),
         )]));
         let encoded = RespParser::encode(&map);
@@ -669,12 +676,12 @@ mod tests {
         assert_eq!(
             decoded,
             Some(Attribute(
-                Array(vec![Integer(2039123), Integer(9543892)]).into(),
+                Array(Some(vec![Integer(2039123), Integer(9543892)])).into(),
                 BTreeMap::from([(
                     SimpleString(b"key-popularity"),
                     Map(BTreeMap::from([
-                        (BulkString(b"a"), Double(0.1923.into())),
-                        (BulkString(b"b"), Double(0.0012.into()))
+                        (BulkString(Some(b"a")), Double(0.1923.into())),
+                        (BulkString(Some(b"b")), Double(0.0012.into()))
                     ]))
                 )])
             ))
@@ -684,12 +691,12 @@ mod tests {
     #[test]
     fn test_encode_attribute() {
         let attribute = Attribute(
-            Array(vec![Integer(2039123), Integer(9543892)]).into(),
+            Array(Some(vec![Integer(2039123), Integer(9543892)])).into(),
             BTreeMap::from([(
                 SimpleString(b"key-popularity"),
                 Map(BTreeMap::from([
-                    (BulkString(b"a"), Double(0.1923.into())),
-                    (BulkString(b"b"), Double(0.0012.into())),
+                    (BulkString(Some(b"a")), Double(0.1923.into())),
+                    (BulkString(Some(b"b")), Double(0.0012.into())),
                 ])),
             )]),
         );
@@ -710,15 +717,18 @@ mod tests {
         assert_eq!(
             decoded,
             Some(Set(BTreeSet::from([
-                BulkString(b"hello"),
-                BulkString(b"world")
+                BulkString(Some(b"hello")),
+                BulkString(Some(b"world"))
             ])))
         );
     }
 
     #[test]
     fn test_encode_set() {
-        let set = Set(BTreeSet::from([BulkString(b"hello"), BulkString(b"world")]));
+        let set = Set(BTreeSet::from([
+            BulkString(Some(b"hello")),
+            BulkString(Some(b"world")),
+        ]));
         let encoded = RespParser::encode(&set);
 
         assert_eq!(encoded, "~2\r\n$5\r\nhello\r\n$5\r\nworld\r\n");
@@ -731,13 +741,16 @@ mod tests {
 
         assert_eq!(
             decoded,
-            Some(Push(vec![BulkString(b"hello"), BulkString(b"world")]))
+            Some(Push(vec![
+                BulkString(Some(b"hello")),
+                BulkString(Some(b"world"))
+            ]))
         );
     }
 
     #[test]
     fn test_encode_push() {
-        let push = Push(vec![BulkString(b"hello"), BulkString(b"world")]);
+        let push = Push(vec![BulkString(Some(b"hello")), BulkString(Some(b"world"))]);
         let encoded = RespParser::encode(&push);
 
         assert_eq!(encoded, ">2\r\n$5\r\nhello\r\n$5\r\nworld\r\n");
