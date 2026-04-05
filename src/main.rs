@@ -1,4 +1,9 @@
-use std::{collections::HashMap, io, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, LinkedList},
+    io,
+    sync::Arc,
+    time::Duration,
+};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -10,6 +15,9 @@ use tokio::{
 use crate::resp_parser::{RespParser, RespType};
 
 mod resp_parser;
+
+type VariableMap = Arc<Mutex<HashMap<Key, Value>>>;
+type ListMap = Arc<Mutex<HashMap<Key, LinkedList<String>>>>;
 
 type Key = String;
 
@@ -49,8 +57,6 @@ impl Value {
     }
 }
 
-type Map = Arc<Mutex<HashMap<Key, Value>>>;
-
 fn to_integer(array: &[u8]) -> Option<u64> {
     array.iter().try_fold(0, |acc, &x| {
         if !x.is_ascii_digit() {
@@ -61,7 +67,7 @@ fn to_integer(array: &[u8]) -> Option<u64> {
     })
 }
 
-async fn resolve_command(prompt: &[&[u8]], map: Map) -> String {
+async fn resolve_command(prompt: &[&[u8]], variable_map: VariableMap, list_map: ListMap) -> String {
     use RespType::*;
 
     let command = match prompt.first() {
@@ -100,7 +106,7 @@ async fn resolve_command(prompt: &[&[u8]], map: Map) -> String {
                 _ => Value::new(inner_value),
             };
 
-            map.lock().await.insert(key, value);
+            variable_map.lock().await.insert(key, value);
 
             RespParser::encode(&SimpleString(b"OK"))
         }
@@ -110,12 +116,12 @@ async fn resolve_command(prompt: &[&[u8]], map: Map) -> String {
                 None => return RespParser::encode(&Null),
             };
 
-            let mut map = map.lock().await;
+            let mut variable_map = variable_map.lock().await;
 
-            match map.get(&key) {
+            match variable_map.get(&key) {
                 Some(value) => {
                     if value.is_expired() {
-                        map.remove(&key);
+                        variable_map.remove(&key);
                         RespParser::encode(&BulkString(None))
                     } else {
                         RespParser::encode(&BulkString(Some(value.as_bytes())))
@@ -124,18 +130,57 @@ async fn resolve_command(prompt: &[&[u8]], map: Map) -> String {
                 None => RespParser::encode(&BulkString(None)),
             }
         }
+        b"rpush" => {
+            let list_name = match prompt.get(1) {
+                Some(x) => x.iter().map(|&x| x as char).collect::<String>(),
+                None => return RespParser::encode(&Null),
+            };
+
+            let mut list_map = list_map.lock().await;
+
+            match list_map.get_mut(&list_name) {
+                Some(list) => {
+                    list.extend(
+                        prompt
+                            .iter()
+                            .skip(2)
+                            .map(|&x| x.iter().map(|&x| x as char).collect::<String>()),
+                    );
+
+                    RespParser::encode(&Integer(list.len() as i64))
+                }
+                None => {
+                    let list = prompt
+                        .iter()
+                        .skip(2)
+                        .map(|&x| x.iter().map(|&x| x as char).collect::<String>())
+                        .collect::<LinkedList<_>>();
+
+                    let size = list.len() as i64;
+
+                    list_map.insert(list_name, list);
+
+                    RespParser::encode(&Integer(size))
+                }
+            }
+        }
         _ => RespParser::encode(&Null),
     }
 }
 
-async fn process_commands(mut stream: TcpStream, map: Map) -> io::Result<()> {
+async fn process_commands(
+    mut stream: TcpStream,
+    variable_map: VariableMap,
+    list_map: ListMap,
+) -> io::Result<()> {
     let mut input = [0u8; 1024];
 
     while let Ok(num_bytes_readed) = stream.read(&mut input).await
         && num_bytes_readed != 0
     {
         if let Some(decoded_prompt) = RespParser::simplified_decode(&input) {
-            let response = resolve_command(&decoded_prompt, map.clone()).await;
+            let response =
+                resolve_command(&decoded_prompt, variable_map.clone(), list_map.clone()).await;
 
             stream.write_all(response.as_bytes()).await?;
         } else {
@@ -153,12 +198,17 @@ async fn process_commands(mut stream: TcpStream, map: Map) -> io::Result<()> {
 #[tokio::main]
 async fn main() -> io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:6379").await?;
-    let map = Arc::new(Mutex::new(HashMap::new()));
+    let variable_map = Arc::new(Mutex::new(HashMap::new()));
+    let list_map = Arc::new(Mutex::new(HashMap::new()));
 
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                tokio::spawn(process_commands(stream, map.clone()));
+                tokio::spawn(process_commands(
+                    stream,
+                    variable_map.clone(),
+                    list_map.clone(),
+                ));
             }
             Err(e) => {
                 println!("error: {}", e);
