@@ -1,0 +1,115 @@
+use std::collections::LinkedList;
+use std::time::Duration;
+
+use crate::RespType::*;
+use crate::resp_parser::RespParser;
+use crate::utils::{AsciiString, ListMap, Value, VariableMap};
+
+pub fn echo(args: Vec<AsciiString>) -> String {
+    args.into_iter()
+        .map(|x| RespParser::encode(&BulkString(Some(x))))
+        .reduce(|acc, x| acc + &x)
+        .unwrap_or(RespParser::encode(&BulkString(Some(b"".as_ref().into()))))
+}
+
+pub fn ping() -> String {
+    RespParser::encode(&SimpleString(b"PONG".as_ref().into()))
+}
+
+pub async fn set<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> Option<String> {
+    let key = args.first()?.to_string();
+
+    let inner_value = args.get(1)?.to_string();
+
+    let maybe_option = args.get(2).map(AsciiString::to_bytes);
+    let maybe_arg_option = args.get(3).map(AsciiString::to_usize);
+
+    let value = match (maybe_option, maybe_arg_option) {
+        (Some(b"EX"), Some(Some(x))) => {
+            Value::with_expiration(inner_value, Duration::new(x as u64, 0))
+        }
+        (Some(b"PX"), Some(Some(x))) => {
+            Value::with_expiration(inner_value, Duration::from_millis(x as u64))
+        }
+        _ => Value::new(inner_value),
+    };
+
+    variable_map.lock().await.insert(key, value);
+
+    RespParser::encode(&SimpleString(b"OK".as_ref().into())).into()
+}
+
+pub async fn get<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> Option<String> {
+    let key = args.first()?.to_string();
+
+    let mut variable_map = variable_map.lock().await;
+
+    let value = variable_map.get(&key)?;
+
+    if value.is_expired() {
+        variable_map.remove(&key);
+
+        None
+    } else {
+        RespParser::encode(&BulkString(Some(value.as_bytes().into()))).into()
+    }
+}
+
+pub async fn rpush<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<String> {
+    let list_name = args.first()?.to_string();
+
+    let mut list_map = list_map.lock().await;
+
+    match list_map.get_mut(&list_name) {
+        Some(list) => {
+            list.extend(args[1..].iter().map(AsciiString::to_string));
+
+            RespParser::encode(&Integer(list.len() as i64))
+        }
+        None => {
+            let list = args[1..]
+                .iter()
+                .map(AsciiString::to_string)
+                .collect::<LinkedList<_>>();
+
+            let size = list.len() as i64;
+
+            list_map.insert(list_name, list);
+
+            RespParser::encode(&Integer(size))
+        }
+    }
+    .into()
+}
+
+pub async fn lrange<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<String> {
+    let list_name = args.first()?.to_string();
+
+    let list_map = list_map.lock().await;
+
+    let list = list_map.get(&list_name)?;
+
+    let start = match args.get(1).map(AsciiString::to_usize)? {
+        Some(x) if x < list.len() => x,
+        _ => return None,
+    };
+
+    let stop = match args.get(2).map(AsciiString::to_usize)? {
+        Some(x) if x < list.len() => x,
+        Some(_) => list.len() - 1,
+        _ => return None,
+    };
+
+    if start > stop {
+        return None;
+    }
+
+    let vec = list
+        .iter()
+        .skip(start)
+        .take(stop - start + 1)
+        .map(|x| BulkString(Some(x.as_bytes().into())))
+        .collect();
+
+    RespParser::encode(&Array(Some(vec))).into()
+}
