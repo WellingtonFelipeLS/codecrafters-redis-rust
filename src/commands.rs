@@ -89,16 +89,26 @@ pub async fn lrange<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option
 
     let list = list_map.get(&list_name)?;
 
-    let start = match args.get(1).map(AsciiString::to_usize)? {
-        Some(x) if x < list.len() => x,
-        _ => return None,
-    };
+    let len = list.len() as i64;
 
-    let stop = match args.get(2).map(AsciiString::to_usize)? {
-        Some(x) if x < list.len() => x,
-        Some(_) => list.len() - 1,
+    let start = match args.get(1).map(AsciiString::to_i64)? {
+        Some(x) if x.is_negative() => {
+            let idx = len + x;
+            if idx.is_negative() { 0 } else { idx }
+        }
+        Some(x) if x < len => x,
         _ => return None,
-    };
+    } as usize;
+
+    let stop = match args.get(2).map(AsciiString::to_i64)? {
+        Some(x) if x.is_negative() => {
+            let idx = len + x;
+            if idx.is_negative() { 0 } else { idx }
+        }
+        Some(x) if x < len => x,
+        Some(_) => len - 1,
+        _ => return None,
+    } as usize;
 
     if start > stop {
         return None;

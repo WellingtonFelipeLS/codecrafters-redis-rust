@@ -65,6 +65,22 @@ impl<'a> AsciiString<'a> {
         })
     }
 
+    pub fn to_i64(&self) -> Option<i64> {
+        let is_negative = matches!(self.0.first(), Some(b'-'));
+
+        self.0
+            .iter()
+            .skip(if is_negative { 1 } else { 0 })
+            .try_fold(0, |acc, &x| {
+                if !x.is_ascii_digit() {
+                    None
+                } else {
+                    Some(acc * 10 + (x - b'0') as i64)
+                }
+            })
+            .map(|x| if is_negative { -x } else { x })
+    }
+
     pub fn to_bytes(&self) -> &[u8] {
         self.0
     }
