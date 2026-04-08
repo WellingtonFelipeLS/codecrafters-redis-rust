@@ -1,14 +1,14 @@
 use std::collections::LinkedList;
 use std::time::Duration;
 
-use crate::RespType::*;
-use crate::resp_parser::RespParser;
+use crate::resp_parser::{RespParser, RespType::*};
 use crate::utils::{AsciiString, ListMap, Value, VariableMap};
 
 pub fn echo(args: Vec<AsciiString>) -> String {
-    args.into_iter()
-        .map(|x| RespParser::encode(&BulkString(Some(x))))
-        .reduce(|acc, x| acc + &x)
+    args.iter()
+        .map(AsciiString::to_string)
+        .reduce(|acc, x| acc + " " + &x)
+        .map(|x| RespParser::encode(&BulkString(Some(x.as_bytes().into()))))
         .unwrap_or(RespParser::encode(&BulkString(Some(b"".as_ref().into()))))
 }
 
@@ -153,4 +153,12 @@ pub async fn lpush<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<
         }
     }
     .into()
+}
+
+pub async fn llen<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<String> {
+    let list_name = args.first()?.to_string();
+
+    let list_map = list_map.lock().await;
+
+    RespParser::encode(&Integer(list_map.get(&list_name)?.len() as i64)).into()
 }
