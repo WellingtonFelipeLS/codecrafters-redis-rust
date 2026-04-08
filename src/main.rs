@@ -38,7 +38,7 @@ async fn resolve_command(prompt: &[&[u8]], variable_map: VariableMap, list_map: 
             .unwrap_or(RespParser::encode(&Null)),
         b"get" => get(args, variable_map)
             .await
-            .unwrap_or(RespParser::encode(&BulkString(None))),
+            .unwrap_or(RespParser::encode(&NullBulkString)),
         b"rpush" => rpush(args, list_map)
             .await
             .unwrap_or(RespParser::encode(&Null)),
@@ -47,13 +47,13 @@ async fn resolve_command(prompt: &[&[u8]], variable_map: VariableMap, list_map: 
             .unwrap_or(RespParser::encode(&Null)),
         b"lrange" => lrange(args, list_map)
             .await
-            .unwrap_or(RespParser::encode(&Array(Some(Vec::new())))),
+            .unwrap_or(RespParser::encode(&Array(Vec::new()))),
         b"llen" => llen(args, list_map)
             .await
             .unwrap_or(RespParser::encode(&Integer(0))),
         b"lpop" => lpop(args, list_map)
             .await
-            .unwrap_or(RespParser::encode(&BulkString(None))),
+            .unwrap_or(RespParser::encode(&NullBulkString)),
         _ => RespParser::encode(&Null),
     }
 }

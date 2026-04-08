@@ -1,15 +1,18 @@
 use std::collections::LinkedList;
 use std::time::Duration;
 
-use crate::resp_parser::{RespParser, RespType::*};
+use crate::resp_parser::{
+    RespParser,
+    RespType::{self, *},
+};
 use crate::utils::{AsciiString, ListMap, Value, VariableMap};
 
 pub fn echo(args: Vec<AsciiString>) -> String {
     args.iter()
         .map(AsciiString::to_string)
         .reduce(|acc, x| acc + " " + &x)
-        .map(|x| RespParser::encode(&BulkString(Some(x.as_bytes().into()))))
-        .unwrap_or(RespParser::encode(&BulkString(Some(b"".as_ref().into()))))
+        .map(|x| RespParser::encode(&BulkString(x.as_bytes().into())))
+        .unwrap_or(RespParser::encode(&BulkString(b"".as_ref().into())))
 }
 
 pub fn ping() -> String {
@@ -51,7 +54,7 @@ pub async fn get<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> O
 
         None
     } else {
-        RespParser::encode(&BulkString(Some(value.as_bytes().into()))).into()
+        RespParser::encode(&BulkString(value.as_bytes().into())).into()
     }
 }
 
@@ -118,10 +121,10 @@ pub async fn lrange<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option
         .iter()
         .skip(start)
         .take(stop - start + 1)
-        .map(|x| BulkString(Some(x.as_bytes().into())))
+        .map(|x| BulkString(x.as_bytes().into()))
         .collect();
 
-    RespParser::encode(&Array(Some(vec))).into()
+    RespParser::encode(&Array(vec)).into()
 }
 
 pub async fn lpush<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<String> {
@@ -168,8 +171,27 @@ pub async fn lpop<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<S
 
     let mut list_map = list_map.lock().await;
 
-    RespParser::encode(&BulkString(Some(
-        list_map.get_mut(&list_name)?.pop_front()?.as_bytes().into(),
-    )))
-    .into()
+    let list = list_map.get_mut(&list_name)?;
+
+    match args.get(1).map(AsciiString::to_usize) {
+        Some(Some(num)) => {
+            let num = num.min(list.len());
+
+            (0..num)
+                .try_fold(Vec::with_capacity(num), |mut acc, _| {
+                    acc.push(list.pop_front()?);
+                    Some(acc)
+                })
+                .map(|array| {
+                    let resp_array: Vec<RespType> = array
+                        .iter()
+                        .map(|string| BulkString(string.as_bytes().into()))
+                        .collect();
+
+                    RespParser::encode(&Array(resp_array.into()))
+                })
+        }
+        Some(None) => None,
+        None => RespParser::encode(&BulkString(list.pop_front()?.as_bytes().into())).into(),
+    }
 }
