@@ -11,7 +11,7 @@ use tokio::{
 };
 
 use crate::{
-    commands::{echo, get, llen, lpush, lrange, ping, rpush, set},
+    commands::{echo, get, llen, lpop, lpush, lrange, ping, rpush, set},
     resp_parser::{RespParser, RespType},
     utils::{AsciiString, ListMap, VariableMap},
 };
@@ -51,6 +51,9 @@ async fn resolve_command(prompt: &[&[u8]], variable_map: VariableMap, list_map: 
         b"llen" => llen(args, list_map)
             .await
             .unwrap_or(RespParser::encode(&Integer(0))),
+        b"lpop" => lpop(args, list_map)
+            .await
+            .unwrap_or(RespParser::encode(&BulkString(None))),
         _ => RespParser::encode(&Null),
     }
 }

@@ -162,3 +162,14 @@ pub async fn llen<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<S
 
     RespParser::encode(&Integer(list_map.get(&list_name)?.len() as i64)).into()
 }
+
+pub async fn lpop<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<String> {
+    let list_name = args.first()?.to_string();
+
+    let mut list_map = list_map.lock().await;
+
+    RespParser::encode(&BulkString(Some(
+        list_map.get_mut(&list_name)?.pop_front()?.as_bytes().into(),
+    )))
+    .into()
+}
