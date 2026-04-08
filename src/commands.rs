@@ -123,3 +123,34 @@ pub async fn lrange<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option
 
     RespParser::encode(&Array(Some(vec))).into()
 }
+
+pub async fn lpush<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<String> {
+    let list_name = args.first()?.to_string();
+
+    let mut list_map = list_map.lock().await;
+
+    match list_map.get_mut(&list_name) {
+        Some(list) => {
+            args[1..]
+                .iter()
+                .map(AsciiString::to_string)
+                .for_each(|x| list.push_front(x));
+
+            RespParser::encode(&Integer(list.len() as i64))
+        }
+        None => {
+            let list = args[1..]
+                .iter()
+                .rev()
+                .map(AsciiString::to_string)
+                .collect::<LinkedList<_>>();
+
+            let size = list.len() as i64;
+
+            list_map.insert(list_name, list);
+
+            RespParser::encode(&Integer(size))
+        }
+    }
+    .into()
+}
