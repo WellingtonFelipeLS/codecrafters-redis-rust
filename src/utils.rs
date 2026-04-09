@@ -122,6 +122,10 @@ impl<'a> AsciiString<'a> {
             .map(|x| if is_negative { -x } else { x })
     }
 
+    pub fn to_f32(&self) -> Option<f32> {
+        self.to_string().parse::<f32>().ok()
+    }
+
     pub fn to_bytes(&self) -> &[u8] {
         self.0
     }

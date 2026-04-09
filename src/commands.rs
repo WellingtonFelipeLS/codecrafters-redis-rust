@@ -219,7 +219,7 @@ pub async fn blpop<'a>(
 ) -> Option<String> {
     let list_name = args.first().unwrap().to_string();
 
-    let timeout = args.get(1)?.to_usize()? as u64;
+    let timeout = args.get(1)?.to_f32()?;
 
     let mut list_map_guard = list_map.write().await;
 
@@ -227,13 +227,13 @@ pub async fn blpop<'a>(
         !matches!(list_map_guard.get_mut(&list_name), Some(list) if !list_name.is_empty());
 
     let mut list_map_guard = if the_list_does_not_exist_or_is_empty {
-        if timeout == 0 {
+        if timeout == 0_f32 {
             availability_condvar
                 .rw_write_wait(&list_map, list_map_guard)
                 .await
         } else {
             tokio::time::timeout(
-                Duration::from_secs(timeout),
+                Duration::from_secs_f32(timeout),
                 availability_condvar.rw_write_wait(&list_map, list_map_guard),
             )
             .await
