@@ -11,7 +11,7 @@ use tokio::{
 };
 
 use crate::{
-    commands::{blpop, echo, get, llen, lpop, lpush, lrange, ping, rpush, set},
+    commands::{blpop, echo, get, llen, lpop, lpush, lrange, ping, rpush, set, type_command},
     resp_parser::{RespParser, RespType},
     utils::{ArcCondVarNotificator, AsciiString, CondVarNotificator, ListMap, VariableMap},
 };
@@ -38,6 +38,9 @@ async fn resolve_command(
     match command.as_slice() {
         b"echo" => echo(args),
         b"ping" => ping(),
+        b"type" => type_command(args, variable_map)
+            .await
+            .unwrap_or(RespParser::encode(&SimpleString(b"none".as_ref().into()))),
         b"set" => set(args, variable_map)
             .await
             .unwrap_or(RespParser::encode(&Null)),

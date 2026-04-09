@@ -21,6 +21,19 @@ pub fn ping() -> String {
     RespParser::encode(&SimpleString(b"PONG".as_ref().into()))
 }
 
+pub async fn type_command<'a>(
+    args: Vec<AsciiString<'a>>,
+    variable_map: VariableMap,
+) -> Option<String> {
+    let key = args.first()?.to_string();
+
+    variable_map
+        .read()
+        .await
+        .get(&key)
+        .map(|_| RespParser::encode(&SimpleString(b"string".as_ref().into())))
+}
+
 pub async fn set<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> Option<String> {
     let key = args.first()?.to_string();
 
@@ -217,7 +230,7 @@ pub async fn blpop<'a>(
     list_map: ListMap,
     availability_condvar: ArcCondVarNotificator,
 ) -> Option<String> {
-    let list_name = args.first().unwrap().to_string();
+    let list_name = args.first()?.to_string();
 
     let timeout = args.get(1)?.to_f32()?;
 
