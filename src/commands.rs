@@ -1,11 +1,13 @@
-use std::collections::LinkedList;
-use std::time::Duration;
+use std::{collections::LinkedList, time::Duration};
 
-use crate::resp_parser::{
-    RespParser,
-    RespType::{self, *},
-};
 use crate::utils::{AsciiString, ListMap, Value, VariableMap};
+use crate::{
+    resp_parser::{
+        RespParser,
+        RespType::{self, *},
+    },
+    utils::ArcCondVarNotificator,
+};
 
 pub fn echo(args: Vec<AsciiString>) -> String {
     args.iter()
@@ -37,7 +39,7 @@ pub async fn set<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> O
         _ => Value::new(inner_value),
     };
 
-    variable_map.lock().await.insert(key, value);
+    variable_map.write().await.insert(key, value);
 
     RespParser::encode(&SimpleString(b"OK".as_ref().into())).into()
 }
@@ -45,7 +47,7 @@ pub async fn set<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> O
 pub async fn get<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> Option<String> {
     let key = args.first()?.to_string();
 
-    let mut variable_map = variable_map.lock().await;
+    let mut variable_map = variable_map.write().await;
 
     let value = variable_map.get(&key)?;
 
@@ -58,16 +60,20 @@ pub async fn get<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> O
     }
 }
 
-pub async fn rpush<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<String> {
+pub async fn rpush<'a>(
+    args: Vec<AsciiString<'a>>,
+    list_map: ListMap,
+    availability_condvar: ArcCondVarNotificator,
+) -> Option<String> {
     let list_name = args.first()?.to_string();
 
-    let mut list_map = list_map.lock().await;
+    let mut list_map = list_map.write().await;
 
-    match list_map.get_mut(&list_name) {
+    let list_len = match list_map.get_mut(&list_name) {
         Some(list) => {
             list.extend(args[1..].iter().map(AsciiString::to_string));
 
-            RespParser::encode(&Integer(list.len() as i64))
+            list.len()
         }
         None => {
             let list = args[1..]
@@ -75,20 +81,61 @@ pub async fn rpush<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<
                 .map(AsciiString::to_string)
                 .collect::<LinkedList<_>>();
 
-            let size = list.len() as i64;
+            let list_len = list.len();
 
             list_map.insert(list_name, list);
 
-            RespParser::encode(&Integer(size))
+            list_len
         }
-    }
-    .into()
+    };
+
+    availability_condvar.notify(list_len);
+
+    RespParser::encode(&Integer(list_len as i64)).into()
+}
+
+pub async fn lpush<'a>(
+    args: Vec<AsciiString<'a>>,
+    list_map: ListMap,
+    availability_condvar: ArcCondVarNotificator,
+) -> Option<String> {
+    let list_name = args.first()?.to_string();
+
+    let mut list_map = list_map.write().await;
+
+    let list_len = match list_map.get_mut(&list_name) {
+        Some(list) => {
+            args[1..]
+                .iter()
+                .map(AsciiString::to_string)
+                .for_each(|x| list.push_front(x));
+
+            list.len()
+        }
+        None => {
+            let list = args[1..]
+                .iter()
+                .rev()
+                .map(AsciiString::to_string)
+                .collect::<LinkedList<_>>();
+
+            let list_len = list.len();
+
+            list_map.insert(list_name, list);
+
+            list_len
+        }
+    };
+
+    availability_condvar.notify(list_len);
+
+    RespParser::encode(&Integer(list_len as i64)).into()
 }
 
 pub async fn lrange<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<String> {
     let list_name = args.first()?.to_string();
 
-    let list_map = list_map.lock().await;
+    let list_map = list_map.read().await;
 
     let list = list_map.get(&list_name)?;
 
@@ -127,41 +174,10 @@ pub async fn lrange<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option
     RespParser::encode(&Array(vec)).into()
 }
 
-pub async fn lpush<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<String> {
-    let list_name = args.first()?.to_string();
-
-    let mut list_map = list_map.lock().await;
-
-    match list_map.get_mut(&list_name) {
-        Some(list) => {
-            args[1..]
-                .iter()
-                .map(AsciiString::to_string)
-                .for_each(|x| list.push_front(x));
-
-            RespParser::encode(&Integer(list.len() as i64))
-        }
-        None => {
-            let list = args[1..]
-                .iter()
-                .rev()
-                .map(AsciiString::to_string)
-                .collect::<LinkedList<_>>();
-
-            let size = list.len() as i64;
-
-            list_map.insert(list_name, list);
-
-            RespParser::encode(&Integer(size))
-        }
-    }
-    .into()
-}
-
 pub async fn llen<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<String> {
     let list_name = args.first()?.to_string();
 
-    let list_map = list_map.lock().await;
+    let list_map = list_map.read().await;
 
     RespParser::encode(&Integer(list_map.get(&list_name)?.len() as i64)).into()
 }
@@ -169,7 +185,7 @@ pub async fn llen<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<S
 pub async fn lpop<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<String> {
     let list_name = args.first()?.to_string();
 
-    let mut list_map = list_map.lock().await;
+    let mut list_map = list_map.write().await;
 
     let list = list_map.get_mut(&list_name)?;
 
@@ -188,10 +204,50 @@ pub async fn lpop<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<S
                         .map(|string| BulkString(string.as_bytes().into()))
                         .collect();
 
-                    RespParser::encode(&Array(resp_array.into()))
+                    RespParser::encode(&Array(resp_array))
                 })
         }
         Some(None) => None,
         None => RespParser::encode(&BulkString(list.pop_front()?.as_bytes().into())).into(),
     }
+}
+
+pub async fn blpop<'a>(
+    args: Vec<AsciiString<'a>>,
+    list_map: ListMap,
+    availability_condvar: ArcCondVarNotificator,
+) -> Option<String> {
+    let list_name = args.first().unwrap().to_string();
+
+    let timeout = args.get(1)?.to_usize()? as u64;
+
+    let mut list_map_guard = list_map.write().await;
+
+    let the_list_does_not_exist_or_is_empty =
+        !matches!(list_map_guard.get_mut(&list_name), Some(list) if !list_name.is_empty());
+
+    let mut list_map_guard = if the_list_does_not_exist_or_is_empty {
+        if timeout == 0 {
+            availability_condvar
+                .rw_write_wait(&list_map, list_map_guard)
+                .await
+        } else {
+            tokio::time::timeout(
+                Duration::from_secs(timeout),
+                availability_condvar.rw_write_wait(&list_map, list_map_guard),
+            )
+            .await
+            .ok()?
+        }
+    } else {
+        list_map_guard
+    };
+
+    let element = list_map_guard.get_mut(&list_name)?.pop_front()?;
+
+    RespParser::encode(&Array(vec![
+        BulkString(list_name.as_bytes().into()),
+        BulkString(element.as_bytes().into()),
+    ]))
+    .into()
 }

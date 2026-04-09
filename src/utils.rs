@@ -1,15 +1,56 @@
 use std::{
     collections::{HashMap, LinkedList},
     fmt::Display,
-    sync::Arc,
+    ops::{AddAssign, SubAssign},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
-use tokio::{sync::Mutex, time::Instant};
+use tokio::{
+    sync::{RwLock, RwLockWriteGuard},
+    time::Instant,
+};
+use tokio_condvar::Condvar;
 
 pub type Key = String;
-pub type VariableMap = Arc<Mutex<HashMap<Key, Value>>>;
-pub type ListMap = Arc<Mutex<HashMap<Key, LinkedList<String>>>>;
+pub type VariableMap = Arc<RwLock<HashMap<Key, Value>>>;
+pub type ListMap = Arc<RwLock<HashMap<Key, LinkedList<String>>>>;
+pub type ArcCondVarNotificator = Arc<CondVarNotificator>;
+
+pub struct CondVarNotificator {
+    condvar: Condvar,
+    number_of_observers: Mutex<usize>,
+}
+
+impl CondVarNotificator {
+    pub fn new() -> Self {
+        Self {
+            condvar: Condvar::new(),
+            number_of_observers: Mutex::new(0),
+        }
+    }
+
+    pub fn notify(&self, number_of_notifications: usize) {
+        let mut number_of_observer = self.number_of_observers.lock().unwrap();
+        let non = number_of_observer.min(number_of_notifications);
+
+        (0..non).for_each(|_| self.condvar.notify_one());
+
+        number_of_observer.sub_assign(non);
+    }
+
+    pub fn rw_write_wait<'a, T>(
+        &self,
+        lock: &'a RwLock<T>,
+        guard: RwLockWriteGuard<'a, T>,
+    ) -> impl Future<Output = RwLockWriteGuard<'a, T>> {
+        let mut number_of_observer = self.number_of_observers.lock().unwrap();
+        number_of_observer.add_assign(1);
+        drop(number_of_observer);
+
+        self.condvar.rw_write_wait(lock, guard)
+    }
+}
 
 pub struct Value {
     value: String,

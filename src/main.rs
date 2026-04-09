@@ -7,16 +7,21 @@ use std::{collections::HashMap, io, sync::Arc};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::Mutex,
+    sync::RwLock,
 };
 
 use crate::{
-    commands::{echo, get, llen, lpop, lpush, lrange, ping, rpush, set},
+    commands::{blpop, echo, get, llen, lpop, lpush, lrange, ping, rpush, set},
     resp_parser::{RespParser, RespType},
-    utils::{AsciiString, ListMap, VariableMap},
+    utils::{ArcCondVarNotificator, AsciiString, CondVarNotificator, ListMap, VariableMap},
 };
 
-async fn resolve_command(prompt: &[&[u8]], variable_map: VariableMap, list_map: ListMap) -> String {
+async fn resolve_command(
+    prompt: &[&[u8]],
+    variable_map: VariableMap,
+    list_map: ListMap,
+    availability_condvar: ArcCondVarNotificator,
+) -> String {
     use RespType::*;
 
     let command = match prompt.first() {
@@ -39,10 +44,10 @@ async fn resolve_command(prompt: &[&[u8]], variable_map: VariableMap, list_map: 
         b"get" => get(args, variable_map)
             .await
             .unwrap_or(RespParser::encode(&NullBulkString)),
-        b"rpush" => rpush(args, list_map)
+        b"rpush" => rpush(args, list_map, availability_condvar)
             .await
             .unwrap_or(RespParser::encode(&Null)),
-        b"lpush" => lpush(args, list_map)
+        b"lpush" => lpush(args, list_map, availability_condvar)
             .await
             .unwrap_or(RespParser::encode(&Null)),
         b"lrange" => lrange(args, list_map)
@@ -54,6 +59,9 @@ async fn resolve_command(prompt: &[&[u8]], variable_map: VariableMap, list_map: 
         b"lpop" => lpop(args, list_map)
             .await
             .unwrap_or(RespParser::encode(&NullBulkString)),
+        b"blpop" => blpop(args, list_map, availability_condvar)
+            .await
+            .unwrap_or(RespParser::encode(&NullArray)),
         _ => RespParser::encode(&Null),
     }
 }
@@ -62,6 +70,7 @@ async fn process_commands(
     mut stream: TcpStream,
     variable_map: VariableMap,
     list_map: ListMap,
+    availability_condvar: ArcCondVarNotificator,
 ) -> io::Result<()> {
     let mut input = [0u8; 1024];
 
@@ -69,8 +78,13 @@ async fn process_commands(
         && num_bytes_readed != 0
     {
         if let Some(decoded_prompt) = RespParser::simplified_decode(&input) {
-            let response =
-                resolve_command(&decoded_prompt, variable_map.clone(), list_map.clone()).await;
+            let response = resolve_command(
+                &decoded_prompt,
+                variable_map.clone(),
+                list_map.clone(),
+                availability_condvar.clone(),
+            )
+            .await;
 
             stream.write_all(response.as_bytes()).await?;
         } else {
@@ -88,8 +102,9 @@ async fn process_commands(
 #[tokio::main]
 async fn main() -> io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:6379").await?;
-    let variable_map = Arc::new(Mutex::new(HashMap::new()));
-    let list_map = Arc::new(Mutex::new(HashMap::new()));
+    let variable_map = Arc::new(RwLock::new(HashMap::new()));
+    let list_map = Arc::new(RwLock::new(HashMap::new()));
+    let availability_condvar = Arc::new(CondVarNotificator::new());
 
     loop {
         match listener.accept().await {
@@ -98,6 +113,7 @@ async fn main() -> io::Result<()> {
                     stream,
                     variable_map.clone(),
                     list_map.clone(),
+                    availability_condvar.clone(),
                 ));
             }
             Err(e) => {
