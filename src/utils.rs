@@ -52,14 +52,19 @@ impl CondVarNotificator {
     }
 }
 
+pub enum VariableType {
+    String(String),
+    Integer(i64),
+}
+
 pub struct Value {
-    value: String,
+    value: VariableType,
     instant: Option<Instant>,
     duration: Option<Duration>,
 }
 
 impl Value {
-    pub fn new(value: String) -> Self {
+    pub fn new(value: VariableType) -> Self {
         Self {
             value,
             instant: None,
@@ -67,7 +72,7 @@ impl Value {
         }
     }
 
-    pub fn with_expiration(value: String, duration: Duration) -> Self {
+    pub fn with_expiration(value: VariableType, duration: Duration) -> Self {
         Self {
             value,
             instant: Some(Instant::now()),
@@ -83,8 +88,8 @@ impl Value {
         }
     }
 
-    pub fn as_bytes(&self) -> &[u8] {
-        self.value.as_bytes()
+    pub fn value(&self) -> &VariableType {
+        &self.value
     }
 }
 

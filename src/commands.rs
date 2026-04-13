@@ -1,6 +1,6 @@
 use std::{collections::LinkedList, time::Duration};
 
-use crate::utils::{AsciiString, ListMap, Value, VariableMap};
+use crate::utils::{AsciiString, ListMap, Value, VariableMap, VariableType};
 use crate::{
     resp_parser::{
         RespParser,
@@ -37,7 +37,12 @@ pub async fn type_command<'a>(
 pub async fn set<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> Option<String> {
     let key = args.first()?.to_string();
 
-    let inner_value = args.get(1)?.to_string();
+    let stringified_value = args.get(1)?.to_string();
+
+    let inner_value = match stringified_value.parse::<i64>() {
+        Ok(integer) => VariableType::Integer(integer),
+        Err(_) => VariableType::String(stringified_value),
+    };
 
     let maybe_option = args.get(2).map(AsciiString::to_bytes);
     let maybe_arg_option = args.get(3).map(AsciiString::to_usize);
@@ -69,7 +74,12 @@ pub async fn get<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> O
 
         None
     } else {
-        RespParser::encode(&BulkString(value.as_bytes().into())).into()
+        let resp_type = match value.value() {
+            VariableType::String(string) => BulkString(string.as_bytes().into()),
+            VariableType::Integer(integer) => Integer(*integer),
+        };
+
+        RespParser::encode(&resp_type).into()
     }
 }
 
@@ -263,4 +273,24 @@ pub async fn blpop<'a>(
         BulkString(element.as_bytes().into()),
     ]))
     .into()
+}
+
+pub async fn incr<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> Option<String> {
+    let key = args.first()?.to_string();
+
+    let mut variable_map = variable_map.write().await;
+
+    let value = variable_map.get(&key)?;
+
+    if value.is_expired() {
+        variable_map.remove(&key);
+
+        None
+    } else {
+        if let VariableType::Integer(integer) = value.value() {
+            RespParser::encode(&RespType::Integer(integer + 1)).into()
+        } else {
+            None
+        }
+    }
 }
