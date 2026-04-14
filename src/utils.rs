@@ -91,6 +91,10 @@ impl Value {
     pub fn value(&self) -> &VariableType {
         &self.value
     }
+
+    pub fn value_mut(&mut self) -> &mut VariableType {
+        &mut self.value
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]

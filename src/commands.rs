@@ -74,12 +74,12 @@ pub async fn get<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> O
 
         None
     } else {
-        let resp_type = match value.value() {
-            VariableType::String(string) => BulkString(string.as_bytes().into()),
-            VariableType::Integer(integer) => Integer(*integer),
+        let stringified = match value.value() {
+            VariableType::String(string) => string,
+            VariableType::Integer(integer) => &integer.to_string(),
         };
 
-        RespParser::encode(&resp_type).into()
+        RespParser::encode(&BulkString(stringified.as_bytes().into())).into()
     }
 }
 
@@ -280,17 +280,20 @@ pub async fn incr<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> 
 
     let mut variable_map = variable_map.write().await;
 
-    let value = variable_map.get(&key)?;
+    let value = variable_map
+        .entry(key)
+        .and_modify(|value| {
+            if value.is_expired() {
+                *value = Value::new(VariableType::Integer(0));
+            }
+        })
+        .or_insert(Value::new(VariableType::Integer(0)));
 
-    if value.is_expired() {
-        variable_map.remove(&key);
-
-        None
-    } else {
-        if let VariableType::Integer(integer) = value.value() {
-            RespParser::encode(&RespType::Integer(integer + 1)).into()
-        } else {
-            None
+    match value.value_mut() {
+        VariableType::String(_) => None,
+        VariableType::Integer(integer) => {
+            *integer += 1;
+            RespParser::encode(&RespType::Integer(*integer)).into()
         }
     }
 }
