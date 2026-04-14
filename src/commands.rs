@@ -1,6 +1,6 @@
 use std::{collections::LinkedList, time::Duration};
 
-use crate::utils::{AsciiString, ListMap, Value, VariableMap, VariableType};
+use crate::utils::{AsciiString, ListMap, Transaction, Value, VariableMap, VariableType};
 use crate::{
     resp_parser::{
         RespParser,
@@ -8,6 +8,16 @@ use crate::{
     },
     utils::ArcCondVarNotificator,
 };
+
+pub fn multi(prompt: &[&[u8]], transaction: &mut Transaction) -> String {
+    if transaction.is_open() {
+        transaction.push(prompt.iter().map(|x| x.to_vec()).collect());
+    } else {
+        transaction.open();
+    }
+
+    RespParser::encode(&SimpleString("OK".as_bytes().into()))
+}
 
 pub fn echo(args: Vec<AsciiString>) -> String {
     args.iter()

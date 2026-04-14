@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, LinkedList},
+    collections::{HashMap, LinkedList, VecDeque},
     fmt::Display,
     ops::{AddAssign, SubAssign},
     sync::{Arc, Mutex},
@@ -153,5 +153,35 @@ impl<'a> Display for AsciiString<'a> {
 impl<'a> From<&'a [u8]> for AsciiString<'a> {
     fn from(value: &'a [u8]) -> Self {
         Self(value)
+    }
+}
+
+pub struct Transaction(Option<VecDeque<Vec<Vec<u8>>>>);
+
+impl Transaction {
+    pub fn new() -> Self {
+        Self(None)
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub fn open(&mut self) {
+        self.0 = VecDeque::new().into()
+    }
+
+    pub fn close(&mut self) {
+        self.0 = None
+    }
+
+    pub fn push(&mut self, command: Vec<Vec<u8>>) {
+        if let Some(queue) = &mut self.0 {
+            queue.push_back(command);
+        }
+    }
+
+    pub fn pop(&mut self) -> Option<Vec<Vec<u8>>> {
+        self.0.as_mut().and_then(VecDeque::pop_front)
     }
 }

@@ -11,9 +11,13 @@ use tokio::{
 };
 
 use crate::{
-    commands::{blpop, echo, get, incr, llen, lpop, lpush, lrange, ping, rpush, set, type_command},
+    commands::{
+        blpop, echo, get, incr, llen, lpop, lpush, lrange, multi, ping, rpush, set, type_command,
+    },
     resp_parser::{RespParser, RespType},
-    utils::{ArcCondVarNotificator, AsciiString, CondVarNotificator, ListMap, VariableMap},
+    utils::{
+        ArcCondVarNotificator, AsciiString, CondVarNotificator, ListMap, Transaction, VariableMap,
+    },
 };
 
 async fn resolve_command(
@@ -21,6 +25,7 @@ async fn resolve_command(
     variable_map: VariableMap,
     list_map: ListMap,
     availability_condvar: ArcCondVarNotificator,
+    transaction: &mut Transaction,
 ) -> String {
     use RespType::*;
 
@@ -36,6 +41,7 @@ async fn resolve_command(
         .collect::<Vec<_>>();
 
     match command.as_slice() {
+        b"multi" => multi(prompt, transaction),
         b"echo" => echo(args),
         b"ping" => ping(),
         b"type" => type_command(args, variable_map)
@@ -79,6 +85,7 @@ async fn process_commands(
     availability_condvar: ArcCondVarNotificator,
 ) -> io::Result<()> {
     let mut input = [0u8; 1024];
+    let mut transaction = Transaction::new();
 
     while let Ok(num_bytes_readed) = stream.read(&mut input).await
         && num_bytes_readed != 0
@@ -89,6 +96,7 @@ async fn process_commands(
                 variable_map.clone(),
                 list_map.clone(),
                 availability_condvar.clone(),
+                &mut transaction,
             )
             .await;
 
