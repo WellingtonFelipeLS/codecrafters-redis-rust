@@ -289,11 +289,17 @@ pub async fn incr<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> 
         })
         .or_insert(Value::new(VariableType::Integer(0)));
 
-    match value.value_mut() {
-        VariableType::String(_) => None,
+    let resp_type = match value.value_mut() {
+        VariableType::String(_) => RespType::SimpleError(
+            "ERR value is not an integer or out of range"
+                .as_bytes()
+                .into(),
+        ),
         VariableType::Integer(integer) => {
             *integer += 1;
-            RespParser::encode(&RespType::Integer(*integer)).into()
+            RespType::Integer(*integer)
         }
-    }
+    };
+
+    RespParser::encode(&resp_type).into()
 }
