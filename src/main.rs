@@ -38,6 +38,7 @@ async fn resolve_command(
     let response = match command.as_slice() {
         b"exec" => {
             if transaction.is_open() {
+                transaction.close();
                 Array(Vec::new())
             } else {
                 SimpleError(Bytes::from_static(b"ERR EXEC without MULTI"))
