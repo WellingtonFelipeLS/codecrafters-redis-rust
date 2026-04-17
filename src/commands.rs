@@ -12,11 +12,11 @@ use crate::{
 pub fn multi(prompt: &[Bytes], transaction: &mut Transaction) -> RespType {
     if transaction.is_open() {
         transaction.push(prompt.to_vec());
+        SimpleString(Bytes::from_static(b"QUEUED"))
     } else {
         transaction.open();
+        SimpleString(Bytes::from_static(b"OK"))
     }
-
-    SimpleString(Bytes::from_static(b"OK"))
 }
 
 pub fn echo(args: &[Bytes]) -> RespType {
