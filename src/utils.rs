@@ -1,20 +1,20 @@
 use std::{
-    collections::{HashMap, LinkedList, VecDeque},
-    fmt::Display,
+    collections::{HashMap, LinkedList},
     ops::{AddAssign, SubAssign},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
+use bytes::Bytes;
 use tokio::{
     sync::{RwLock, RwLockWriteGuard},
     time::Instant,
 };
 use tokio_condvar::Condvar;
 
-pub type Key = String;
+pub type Key = Bytes;
 pub type VariableMap = Arc<RwLock<HashMap<Key, Value>>>;
-pub type ListMap = Arc<RwLock<HashMap<Key, LinkedList<String>>>>;
+pub type ListMap = Arc<RwLock<HashMap<Key, LinkedList<Bytes>>>>;
 pub type ArcCondVarNotificator = Arc<CondVarNotificator>;
 
 pub struct CondVarNotificator {
@@ -53,7 +53,7 @@ impl CondVarNotificator {
 }
 
 pub enum VariableType {
-    String(String),
+    String(Bytes),
     Integer(i64),
 }
 
@@ -95,68 +95,16 @@ impl Value {
     pub fn value_mut(&mut self) -> &mut VariableType {
         &mut self.value
     }
-}
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct AsciiString<'a>(&'a [u8]);
-
-impl<'a> AsciiString<'a> {
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub fn to_usize(&self) -> Option<usize> {
-        self.0.iter().try_fold(0, |acc, &x| {
-            if !x.is_ascii_digit() {
-                None
-            } else {
-                Some(acc * 10 + (x - b'0') as usize)
-            }
-        })
-    }
-
-    pub fn to_i64(&self) -> Option<i64> {
-        let is_negative = matches!(self.0.first(), Some(b'-'));
-
-        self.0
-            .iter()
-            .skip(if is_negative { 1 } else { 0 })
-            .try_fold(0, |acc, &x| {
-                if !x.is_ascii_digit() {
-                    None
-                } else {
-                    Some(acc * 10 + (x - b'0') as i64)
-                }
-            })
-            .map(|x| if is_negative { -x } else { x })
-    }
-
-    pub fn to_f32(&self) -> Option<f32> {
-        self.to_string().parse::<f32>().ok()
-    }
-
-    pub fn to_bytes(&self) -> &[u8] {
-        self.0
+    pub fn get_type_description(&self) -> Bytes {
+        match self.value {
+            VariableType::String(_) => Bytes::from_static(b"string"),
+            VariableType::Integer(_) => Bytes::from_static(b"integer"),
+        }
     }
 }
 
-impl<'a> Display for AsciiString<'a> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{}",
-            self.0.iter().map(|&x| x as char).collect::<String>()
-        )
-    }
-}
-
-impl<'a> From<&'a [u8]> for AsciiString<'a> {
-    fn from(value: &'a [u8]) -> Self {
-        Self(value)
-    }
-}
-
-pub struct Transaction(Option<VecDeque<Vec<Vec<u8>>>>);
+pub struct Transaction(Option<Vec<Vec<Bytes>>>);
 
 impl Transaction {
     pub fn new() -> Self {
@@ -168,20 +116,98 @@ impl Transaction {
     }
 
     pub fn open(&mut self) {
-        self.0 = VecDeque::new().into()
+        self.0 = Some(Vec::new())
     }
 
-    pub fn close(&mut self) {
-        self.0 = None
-    }
-
-    pub fn push(&mut self, command: Vec<Vec<u8>>) {
+    pub fn push(&mut self, command: Vec<Bytes>) {
         if let Some(queue) = &mut self.0 {
-            queue.push_back(command);
+            queue.push(command);
         }
     }
 
-    pub fn pop(&mut self) -> Option<Vec<Vec<u8>>> {
-        self.0.as_mut().and_then(VecDeque::pop_front)
+    pub fn close(&mut self) -> Option<Vec<Vec<Bytes>>> {
+        self.0.take()
     }
+}
+
+pub fn get_f64(slice: Bytes) -> Option<f64> {
+    slice
+        .iter()
+        .map(|&x| x as char)
+        .collect::<String>()
+        .parse::<f64>()
+        .ok()
+}
+
+pub fn get_usize(slice: Bytes) -> Option<usize> {
+    slice.iter().try_fold(0, |acc, byte| {
+        if byte.is_ascii_digit() {
+            Some(acc * 10 + (byte - b'0') as usize)
+        } else {
+            None
+        }
+    })
+}
+
+pub fn get_i64(slice: Bytes) -> Option<i64> {
+    let (skip, multiplier) = match slice.first() {
+        Some(b'+') => (1, 1),
+        Some(b'-') => (1, -1),
+        _ => (0, 1),
+    };
+
+    slice
+        .iter()
+        .skip(skip)
+        .try_fold(0, |acc, byte| {
+            if byte.is_ascii_digit() {
+                Some(acc * 10 + (byte - b'0') as i64)
+            } else {
+                None
+            }
+        })
+        .map(|x| x * multiplier)
+}
+pub fn usize_to_ascii_digit_bytes(value: usize) -> Vec<u8> {
+    if value == 0 {
+        return vec![b'0'];
+    }
+    let mut bytes = Vec::new();
+    let mut quot = value;
+    let mut rem;
+
+    while quot != 0 {
+        rem = quot % 10;
+        quot /= 10;
+
+        bytes.push(rem as u8 + b'0');
+    }
+
+    bytes.reverse();
+
+    bytes
+}
+
+pub fn i64_to_ascii_digit_bytes(value: i64) -> Vec<u8> {
+    if value == 0 {
+        return vec![b'0'];
+    }
+    let mut bytes = Vec::new();
+    let mut quot = value;
+    let mut rem;
+
+    while quot != 0 {
+        rem = quot % 10;
+        quot /= 10;
+
+        bytes.push(rem as u8 + b'0');
+    }
+
+    if value < 0 {
+        bytes.push(b'-');
+    }
+
+    bytes.reverse();
+
+    bytes
 }

@@ -4,6 +4,7 @@ mod utils;
 
 use std::{collections::HashMap, io, sync::Arc};
 
+use bytes::{Bytes, BytesMut};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -15,18 +16,16 @@ use crate::{
         blpop, echo, get, incr, llen, lpop, lpush, lrange, multi, ping, rpush, set, type_command,
     },
     resp_parser::{RespParser, RespType},
-    utils::{
-        ArcCondVarNotificator, AsciiString, CondVarNotificator, ListMap, Transaction, VariableMap,
-    },
+    utils::{ArcCondVarNotificator, CondVarNotificator, ListMap, Transaction, VariableMap},
 };
 
 async fn resolve_command(
-    prompt: &[&[u8]],
+    prompt: &[Bytes],
     variable_map: VariableMap,
     list_map: ListMap,
     availability_condvar: ArcCondVarNotificator,
     transaction: &mut Transaction,
-) -> String {
+) -> Bytes {
     use RespType::*;
 
     let command = match prompt.first() {
@@ -34,48 +33,42 @@ async fn resolve_command(
         None => return RespParser::encode(&Null),
     };
 
-    let args = prompt[1..]
-        .iter()
-        .cloned()
-        .map(AsciiString::from)
-        .collect::<Vec<_>>();
+    let args = &prompt[1..];
 
-    match command.as_slice() {
+    let response = match command.as_slice() {
+        b"exec" => {
+            if transaction.is_open() {
+                Array(Vec::new())
+            } else {
+                SimpleError(Bytes::from_static(b"ERR EXEC without MULTI"))
+            }
+        }
         b"multi" => multi(prompt, transaction),
+        _ if transaction.is_open() => multi(prompt, transaction),
         b"echo" => echo(args),
         b"ping" => ping(),
         b"type" => type_command(args, variable_map)
             .await
-            .unwrap_or(RespParser::encode(&SimpleString(b"none".as_ref().into()))),
-        b"set" => set(args, variable_map)
-            .await
-            .unwrap_or(RespParser::encode(&Null)),
-        b"get" => get(args, variable_map)
-            .await
-            .unwrap_or(RespParser::encode(&NullBulkString)),
+            .unwrap_or(SimpleString(Bytes::from_static(b"none"))),
+        b"set" => set(args, variable_map).await.unwrap_or(Null),
+        b"get" => get(args, variable_map).await.unwrap_or(NullBulkString),
         b"rpush" => rpush(args, list_map, availability_condvar)
             .await
-            .unwrap_or(RespParser::encode(&Null)),
+            .unwrap_or(Null),
         b"lpush" => lpush(args, list_map, availability_condvar)
             .await
-            .unwrap_or(RespParser::encode(&Null)),
-        b"lrange" => lrange(args, list_map)
-            .await
-            .unwrap_or(RespParser::encode(&Array(Vec::new()))),
-        b"llen" => llen(args, list_map)
-            .await
-            .unwrap_or(RespParser::encode(&Integer(0))),
-        b"lpop" => lpop(args, list_map)
-            .await
-            .unwrap_or(RespParser::encode(&NullBulkString)),
+            .unwrap_or(Null),
+        b"lrange" => lrange(args, list_map).await.unwrap_or(Array(Vec::new())),
+        b"llen" => llen(args, list_map).await.unwrap_or(Integer(0)),
+        b"lpop" => lpop(args, list_map).await.unwrap_or(NullBulkString),
         b"blpop" => blpop(args, list_map, availability_condvar)
             .await
-            .unwrap_or(RespParser::encode(&NullArray)),
-        b"incr" => incr(args, variable_map)
-            .await
-            .unwrap_or(RespParser::encode(&Null)),
-        _ => RespParser::encode(&Null),
-    }
+            .unwrap_or(NullArray),
+        b"incr" => incr(args, variable_map).await.unwrap_or(Null),
+        _ => Null,
+    };
+
+    RespParser::encode(&response)
 }
 
 async fn process_commands(
@@ -84,13 +77,15 @@ async fn process_commands(
     list_map: ListMap,
     availability_condvar: ArcCondVarNotificator,
 ) -> io::Result<()> {
-    let mut input = [0u8; 1024];
+    let mut input = BytesMut::with_capacity(1024);
     let mut transaction = Transaction::new();
 
-    while let Ok(num_bytes_readed) = stream.read(&mut input).await
+    while let Ok(num_bytes_readed) = stream.read_buf(&mut input).await
         && num_bytes_readed != 0
     {
-        if let Some(decoded_prompt) = RespParser::simplified_decode(&input) {
+        if let Some(decoded_prompt) =
+            RespParser::simplified_decode(input.split_to(num_bytes_readed).freeze())
+        {
             let response = resolve_command(
                 &decoded_prompt,
                 variable_map.clone(),
@@ -100,14 +95,14 @@ async fn process_commands(
             )
             .await;
 
-            stream.write_all(response.as_bytes()).await?;
+            stream.write_all(&response).await?;
         } else {
             stream
-                .write_all(RespParser::encode(&RespType::Null).as_bytes())
+                .write_all(&RespParser::encode(&RespType::Null))
                 .await?;
         }
 
-        input.fill(0);
+        input.reserve(1024);
     }
 
     Ok(())

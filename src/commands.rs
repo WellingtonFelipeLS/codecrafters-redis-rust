@@ -1,61 +1,63 @@
 use std::{collections::LinkedList, time::Duration};
 
-use crate::utils::{AsciiString, ListMap, Transaction, Value, VariableMap, VariableType};
+use bytes::{BufMut, Bytes, BytesMut};
+
+use crate::utils::{ListMap, Transaction, Value, VariableMap, VariableType, get_i64, get_usize};
+use crate::utils::{get_f64, i64_to_ascii_digit_bytes};
 use crate::{
-    resp_parser::{
-        RespParser,
-        RespType::{self, *},
-    },
+    resp_parser::RespType::{self, *},
     utils::ArcCondVarNotificator,
 };
 
-pub fn multi(prompt: &[&[u8]], transaction: &mut Transaction) -> String {
+pub fn multi(prompt: &[Bytes], transaction: &mut Transaction) -> RespType {
     if transaction.is_open() {
-        transaction.push(prompt.iter().map(|x| x.to_vec()).collect());
+        transaction.push(prompt.to_vec());
     } else {
         transaction.open();
     }
 
-    RespParser::encode(&SimpleString("OK".as_bytes().into()))
+    SimpleString(Bytes::from_static(b"OK"))
 }
 
-pub fn echo(args: Vec<AsciiString>) -> String {
-    args.iter()
-        .map(AsciiString::to_string)
-        .reduce(|acc, x| acc + " " + &x)
-        .map(|x| RespParser::encode(&BulkString(x.as_bytes().into())))
-        .unwrap_or(RespParser::encode(&BulkString(b"".as_ref().into())))
+pub fn echo(args: &[Bytes]) -> RespType {
+    let mut result = args.iter().fold(BytesMut::new(), |mut acc, bytes| {
+        acc.put_slice(bytes);
+        acc.put_u8(b' ');
+        acc
+    });
+
+    result.truncate(result.len() - 1);
+
+    BulkString(result.freeze())
 }
 
-pub fn ping() -> String {
-    RespParser::encode(&SimpleString(b"PONG".as_ref().into()))
+pub fn ping() -> RespType {
+    SimpleString(Bytes::from_static(b"PONG"))
 }
 
-pub async fn type_command<'a>(
-    args: Vec<AsciiString<'a>>,
-    variable_map: VariableMap,
-) -> Option<String> {
-    let key = args.first()?.to_string();
+pub async fn type_command(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
+    let key = args.first()?;
 
     variable_map
         .read()
         .await
-        .get(&key)
-        .map(|_| RespParser::encode(&SimpleString(b"string".as_ref().into())))
+        .get(key)
+        .map(Value::get_type_description)
+        .map(SimpleString)
 }
 
-pub async fn set<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> Option<String> {
-    let key = args.first()?.to_string();
+pub async fn set(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
+    let key = args.first()?;
 
-    let stringified_value = args.get(1)?.to_string();
+    let value = args.get(1)?;
 
-    let inner_value = match stringified_value.parse::<i64>() {
-        Ok(integer) => VariableType::Integer(integer),
-        Err(_) => VariableType::String(stringified_value),
+    let inner_value = match get_i64(value.clone()) {
+        Some(integer) => VariableType::Integer(integer),
+        None => VariableType::String(value.clone()),
     };
 
-    let maybe_option = args.get(2).map(AsciiString::to_bytes);
-    let maybe_arg_option = args.get(3).map(AsciiString::to_usize);
+    let maybe_option = args.get(2).map(Bytes::as_ref);
+    let maybe_arg_option = args.get(3).map(|x| get_usize(x.clone()));
 
     let value = match (maybe_option, maybe_arg_option) {
         (Some(b"EX"), Some(Some(x))) => {
@@ -67,56 +69,53 @@ pub async fn set<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> O
         _ => Value::new(inner_value),
     };
 
-    variable_map.write().await.insert(key, value);
+    variable_map.write().await.insert(key.clone(), value);
 
-    RespParser::encode(&SimpleString(b"OK".as_ref().into())).into()
+    SimpleString(Bytes::from_static(b"OK")).into()
 }
 
-pub async fn get<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> Option<String> {
-    let key = args.first()?.to_string();
+pub async fn get(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
+    let key = args.first()?;
 
     let mut variable_map = variable_map.write().await;
 
-    let value = variable_map.get(&key)?;
+    let value = variable_map.get(key)?;
 
     if value.is_expired() {
-        variable_map.remove(&key);
+        variable_map.remove(key);
 
         None
     } else {
         let stringified = match value.value() {
-            VariableType::String(string) => string,
-            VariableType::Integer(integer) => &integer.to_string(),
+            VariableType::String(string) => string.clone(),
+            VariableType::Integer(integer) => i64_to_ascii_digit_bytes(*integer).into(),
         };
 
-        RespParser::encode(&BulkString(stringified.as_bytes().into())).into()
+        BulkString(stringified).into()
     }
 }
 
-pub async fn rpush<'a>(
-    args: Vec<AsciiString<'a>>,
+pub async fn rpush(
+    args: &[Bytes],
     list_map: ListMap,
     availability_condvar: ArcCondVarNotificator,
-) -> Option<String> {
-    let list_name = args.first()?.to_string();
+) -> Option<RespType> {
+    let list_name = args.first()?;
 
     let mut list_map = list_map.write().await;
 
-    let list_len = match list_map.get_mut(&list_name) {
+    let list_len = match list_map.get_mut(list_name) {
         Some(list) => {
-            list.extend(args[1..].iter().map(AsciiString::to_string));
+            list.extend(args[1..].iter().cloned());
 
             list.len()
         }
         None => {
-            let list = args[1..]
-                .iter()
-                .map(AsciiString::to_string)
-                .collect::<LinkedList<_>>();
+            let list = args[1..].iter().cloned().collect::<LinkedList<_>>();
 
             let list_len = list.len();
 
-            list_map.insert(list_name, list);
+            list_map.insert(list_name.clone(), list);
 
             list_len
         }
@@ -124,37 +123,30 @@ pub async fn rpush<'a>(
 
     availability_condvar.notify(list_len);
 
-    RespParser::encode(&Integer(list_len as i64)).into()
+    Integer(list_len as i64).into()
 }
 
-pub async fn lpush<'a>(
-    args: Vec<AsciiString<'a>>,
+pub async fn lpush(
+    args: &[Bytes],
     list_map: ListMap,
     availability_condvar: ArcCondVarNotificator,
-) -> Option<String> {
-    let list_name = args.first()?.to_string();
+) -> Option<RespType> {
+    let list_name = args.first()?;
 
     let mut list_map = list_map.write().await;
 
-    let list_len = match list_map.get_mut(&list_name) {
+    let list_len = match list_map.get_mut(list_name) {
         Some(list) => {
-            args[1..]
-                .iter()
-                .map(AsciiString::to_string)
-                .for_each(|x| list.push_front(x));
+            args[1..].iter().cloned().for_each(|x| list.push_front(x));
 
             list.len()
         }
         None => {
-            let list = args[1..]
-                .iter()
-                .rev()
-                .map(AsciiString::to_string)
-                .collect::<LinkedList<_>>();
+            let list = args[1..].iter().rev().cloned().collect::<LinkedList<_>>();
 
             let list_len = list.len();
 
-            list_map.insert(list_name, list);
+            list_map.insert(list_name.clone(), list);
 
             list_len
         }
@@ -162,19 +154,19 @@ pub async fn lpush<'a>(
 
     availability_condvar.notify(list_len);
 
-    RespParser::encode(&Integer(list_len as i64)).into()
+    Integer(list_len as i64).into()
 }
 
-pub async fn lrange<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<String> {
-    let list_name = args.first()?.to_string();
+pub async fn lrange(args: &[Bytes], list_map: ListMap) -> Option<RespType> {
+    let list_name = args.first()?;
 
     let list_map = list_map.read().await;
 
-    let list = list_map.get(&list_name)?;
+    let list = list_map.get(list_name)?;
 
     let len = list.len() as i64;
 
-    let start = match args.get(1).map(AsciiString::to_i64)? {
+    let start = match args.get(1).cloned().map(get_i64)? {
         Some(x) if x.is_negative() => {
             let idx = len + x;
             if idx.is_negative() { 0 } else { idx }
@@ -183,7 +175,7 @@ pub async fn lrange<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option
         _ => return None,
     } as usize;
 
-    let stop = match args.get(2).map(AsciiString::to_i64)? {
+    let stop = match args.get(2).cloned().map(get_i64)? {
         Some(x) if x.is_negative() => {
             let idx = len + x;
             if idx.is_negative() { 0 } else { idx }
@@ -201,28 +193,31 @@ pub async fn lrange<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option
         .iter()
         .skip(start)
         .take(stop - start + 1)
-        .map(|x| BulkString(x.as_bytes().into()))
+        .cloned()
+        .map(BulkString)
         .collect();
 
-    RespParser::encode(&Array(vec)).into()
+    Array(vec).into()
 }
 
-pub async fn llen<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<String> {
-    let list_name = args.first()?.to_string();
+pub async fn llen(args: &[Bytes], list_map: ListMap) -> Option<RespType> {
+    let list_name = args.first()?;
 
     let list_map = list_map.read().await;
 
-    RespParser::encode(&Integer(list_map.get(&list_name)?.len() as i64)).into()
+    let len = list_map.get(list_name)?.len() as i64;
+
+    Integer(len).into()
 }
 
-pub async fn lpop<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<String> {
-    let list_name = args.first()?.to_string();
+pub async fn lpop(args: &[Bytes], list_map: ListMap) -> Option<RespType> {
+    let list_name = args.first()?;
 
     let mut list_map = list_map.write().await;
 
-    let list = list_map.get_mut(&list_name)?;
+    let list = list_map.get_mut(list_name)?;
 
-    match args.get(1).map(AsciiString::to_usize) {
+    match args.get(1).cloned().map(get_usize) {
         Some(Some(num)) => {
             let num = num.min(list.len());
 
@@ -232,41 +227,38 @@ pub async fn lpop<'a>(args: Vec<AsciiString<'a>>, list_map: ListMap) -> Option<S
                     Some(acc)
                 })
                 .map(|array| {
-                    let resp_array: Vec<RespType> = array
-                        .iter()
-                        .map(|string| BulkString(string.as_bytes().into()))
-                        .collect();
+                    let resp_array = array.iter().cloned().map(BulkString).collect();
 
-                    RespParser::encode(&Array(resp_array))
+                    Array(resp_array)
                 })
         }
         Some(None) => None,
-        None => RespParser::encode(&BulkString(list.pop_front()?.as_bytes().into())).into(),
+        None => BulkString(list.pop_front()?).into(),
     }
 }
 
-pub async fn blpop<'a>(
-    args: Vec<AsciiString<'a>>,
+pub async fn blpop(
+    args: &[Bytes],
     list_map: ListMap,
     availability_condvar: ArcCondVarNotificator,
-) -> Option<String> {
-    let list_name = args.first()?.to_string();
+) -> Option<RespType> {
+    let list_name = args.first()?;
 
-    let timeout = args.get(1)?.to_f32()?;
+    let timeout = args.get(1).cloned().and_then(get_f64)?;
 
     let mut list_map_guard = list_map.write().await;
 
     let the_list_does_not_exist_or_is_empty =
-        !matches!(list_map_guard.get_mut(&list_name), Some(list) if !list_name.is_empty());
+        !matches!(list_map_guard.get_mut(list_name), Some(list) if !list_name.is_empty());
 
     let mut list_map_guard = if the_list_does_not_exist_or_is_empty {
-        if timeout == 0_f32 {
+        if timeout == 0_f64 {
             availability_condvar
                 .rw_write_wait(&list_map, list_map_guard)
                 .await
         } else {
             tokio::time::timeout(
-                Duration::from_secs_f32(timeout),
+                Duration::from_secs_f64(timeout),
                 availability_condvar.rw_write_wait(&list_map, list_map_guard),
             )
             .await
@@ -276,22 +268,18 @@ pub async fn blpop<'a>(
         list_map_guard
     };
 
-    let element = list_map_guard.get_mut(&list_name)?.pop_front()?;
+    let element = list_map_guard.get_mut(list_name)?.pop_front()?;
 
-    RespParser::encode(&Array(vec![
-        BulkString(list_name.as_bytes().into()),
-        BulkString(element.as_bytes().into()),
-    ]))
-    .into()
+    Array(vec![BulkString(list_name.clone()), BulkString(element)]).into()
 }
 
-pub async fn incr<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> Option<String> {
-    let key = args.first()?.to_string();
+pub async fn incr(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
+    let key = args.first()?;
 
     let mut variable_map = variable_map.write().await;
 
     let value = variable_map
-        .entry(key)
+        .entry(key.clone())
         .and_modify(|value| {
             if value.is_expired() {
                 *value = Value::new(VariableType::Integer(0));
@@ -299,7 +287,7 @@ pub async fn incr<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> 
         })
         .or_insert(Value::new(VariableType::Integer(0)));
 
-    let resp_type = match value.value_mut() {
+    match value.value_mut() {
         VariableType::String(_) => RespType::SimpleError(
             "ERR value is not an integer or out of range"
                 .as_bytes()
@@ -309,7 +297,6 @@ pub async fn incr<'a>(args: Vec<AsciiString<'a>>, variable_map: VariableMap) -> 
             *integer += 1;
             RespType::Integer(*integer)
         }
-    };
-
-    RespParser::encode(&resp_type).into()
+    }
+    .into()
 }
