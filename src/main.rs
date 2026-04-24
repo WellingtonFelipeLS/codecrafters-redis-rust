@@ -16,7 +16,7 @@ use crate::{
     commands::resolve_command,
     list_map::ListMap,
     resp_parser::{RespParser, RespType},
-    utils::{TransactionRequestSingleton, VariableMap},
+    utils::{Transaction, TransactionRequestSingleton, VariableMap},
 };
 
 async fn process_commands(
@@ -26,11 +26,13 @@ async fn process_commands(
     trs: TransactionRequestSingleton,
 ) -> io::Result<()> {
     let mut input = BytesMut::with_capacity(1024);
-    let mut transaction = trs.get_transaction().await;
+    let mut transaction = Transaction::new();
 
     while let Ok(num_bytes_readed) = stream.read_buf(&mut input).await
         && num_bytes_readed != 0
     {
+        transaction.wait_permission(trs.clone()).await;
+
         let response = if let Some(decoded_prompt) =
             RespParser::simplified_decode(input.split_to(num_bytes_readed).freeze())
         {
@@ -48,6 +50,8 @@ async fn process_commands(
         stream.write_all(&RespParser::encode(&response)).await?;
 
         input.reserve(1024);
+
+        transaction.release_permission();
     }
 
     Ok(())

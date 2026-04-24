@@ -8,7 +8,10 @@ use tokio::{
 
 pub type Key = Bytes;
 pub type VariableMap = Arc<RwLock<HashMap<Key, Value>>>;
+
 type CommandQueue = Vec<Vec<Bytes>>;
+type PermissionToRun = OwnedRwLockReadGuard<()>;
+type PermissionToExecute = OwnedRwLockWriteGuard<()>;
 
 pub enum VariableType {
     String(Bytes),
@@ -70,52 +73,105 @@ impl TransactionRequestSingleton {
         Self(Arc::new(RwLock::new(())))
     }
 
-    pub async fn get_transaction(&self) -> Transaction {
-        Transaction::Closed(self.clone().0.read_owned().await)
+    fn get_permission_to_run(&self) -> impl Future<Output = PermissionToRun> {
+        self.0.clone().read_owned()
+    }
+
+    fn get_permission_to_execute(&self) -> impl Future<Output = PermissionToExecute> {
+        self.0.clone().write_owned()
+    }
+
+    fn upgrade_permission(
+        permission_to_run: PermissionToRun,
+    ) -> impl Future<Output = PermissionToExecute> {
+        let lock = PermissionToRun::rwlock(&permission_to_run).clone();
+
+        drop(permission_to_run);
+
+        lock.write_owned()
     }
 }
 
-pub enum Transaction {
+#[derive(Default)]
+enum InnerTransaction {
+    #[default]
     Transition,
-    Closed(OwnedRwLockReadGuard<()>),
-    InExecution(OwnedRwLockWriteGuard<()>),
+    Closed(Option<PermissionToRun>),
+    InExecution(Option<PermissionToExecute>),
     Open {
-        guard: OwnedRwLockReadGuard<()>,
+        permission_to_run: Option<PermissionToRun>,
         command_queue: CommandQueue,
     },
 }
 
+pub struct Transaction(InnerTransaction);
+
 impl Transaction {
+    pub fn new() -> Self {
+        Self(InnerTransaction::default())
+    }
+
     pub fn is_open(&self) -> bool {
-        !matches!(self, Self::Closed(_))
+        matches!(self.0, InnerTransaction::Open { .. })
     }
 
     pub fn open(&mut self) {
-        if let Self::Closed(guard) = mem::replace(self, Self::Transition) {
-            *self = Self::Open {
-                guard,
+        if let InnerTransaction::Closed(permission_to_run) = mem::take(&mut self.0) {
+            self.0 = InnerTransaction::Open {
+                permission_to_run,
                 command_queue: Vec::new(),
             }
         }
     }
 
+    pub async fn wait_permission(&mut self, trs: TransactionRequestSingleton) {
+        use InnerTransaction::*;
+
+        self.0 = match mem::take(&mut self.0) {
+            Transition => Closed(trs.get_permission_to_run().await.into()),
+            Closed(None) => Closed(trs.get_permission_to_run().await.into()),
+            InExecution(None) => InExecution(trs.get_permission_to_execute().await.into()),
+            Open {
+                permission_to_run: None,
+                command_queue,
+            } => Open {
+                permission_to_run: trs.get_permission_to_run().await.into(),
+                command_queue,
+            },
+            _ => panic!("wait_permission called before release_permission"),
+        }
+    }
+
+    pub fn release_permission(&mut self) {
+        use InnerTransaction::*;
+
+        self.0 = match mem::take(&mut self.0) {
+            Transition => Transition,
+            Closed(_) => Closed(None),
+            InExecution(_) => InExecution(None),
+            Open { command_queue, .. } => Open {
+                permission_to_run: None,
+                command_queue,
+            },
+        }
+    }
+
     pub fn push(&mut self, command: Vec<Bytes>) {
-        if let Self::Open { command_queue, .. } = self {
+        if let InnerTransaction::Open { command_queue, .. } = &mut self.0 {
             command_queue.push(command);
         }
     }
 
     pub async fn start(&mut self) -> Option<CommandQueue> {
-        if let Self::Open {
-            guard,
+        if let InnerTransaction::Open {
+            permission_to_run: Some(permission),
             command_queue,
-        } = mem::replace(self, Self::Transition)
+        } = mem::take(&mut self.0)
         {
-            let lock = OwnedRwLockReadGuard::rwlock(&guard).clone();
+            let permission_to_execute =
+                TransactionRequestSingleton::upgrade_permission(permission).await;
 
-            drop(guard);
-
-            *self = Self::InExecution(lock.write_owned().await);
+            self.0 = InnerTransaction::InExecution(permission_to_execute.into());
 
             Some(command_queue)
         } else {
@@ -124,8 +180,8 @@ impl Transaction {
     }
 
     pub fn close(&mut self) {
-        if let Self::InExecution(guard) = mem::replace(self, Self::Transition) {
-            *self = Self::Closed(guard.downgrade());
+        if let InnerTransaction::InExecution(Some(permission_to_execute)) = mem::take(&mut self.0) {
+            self.0 = InnerTransaction::Closed(permission_to_execute.downgrade().into());
         }
     }
 }
