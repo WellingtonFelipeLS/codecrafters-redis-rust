@@ -1,13 +1,85 @@
+use std::sync::Arc;
 use std::{collections::LinkedList, time::Duration};
 
 use bytes::{BufMut, Bytes, BytesMut};
 
-use crate::utils::{ListMap, Transaction, Value, VariableMap, VariableType, get_i64, get_usize};
+use crate::list_map::ListMap;
+use crate::resp_parser::RespType::{self, *};
+use crate::utils::{Transaction, Value, VariableMap, VariableType, get_i64, get_usize};
 use crate::utils::{get_f64, i64_to_ascii_digit_bytes};
-use crate::{
-    resp_parser::RespType::{self, *},
-    utils::ArcCondVarNotificator,
-};
+
+pub async fn resolve_command(
+    prompt: &[Bytes],
+    variable_map: VariableMap,
+    list_map: Arc<ListMap>,
+    transaction: &mut Transaction,
+) -> RespType {
+    use RespType::*;
+
+    let command = match prompt.first() {
+        Some(x) => x.to_ascii_lowercase(),
+        None => return Null,
+    };
+
+    let args = &prompt[1..];
+
+    match command.as_slice() {
+        b"exec" => exec(variable_map, list_map, transaction).await,
+        b"multi" => {
+            if transaction.is_open() {
+                SimpleError(Bytes::from_static(b"ERR MULTI calls can not be nested"))
+            } else {
+                multi(prompt, transaction)
+            }
+        }
+        _ if transaction.is_open() => multi(prompt, transaction),
+        b"echo" => echo(args),
+        b"ping" => ping(),
+        b"type" => type_command(args, variable_map)
+            .await
+            .unwrap_or(SimpleString(Bytes::from_static(b"none"))),
+        b"set" => set(args, variable_map).await.unwrap_or(Null),
+        b"get" => get(args, variable_map).await.unwrap_or(NullBulkString),
+        b"rpush" => rpush(args, list_map).await.unwrap_or(Null),
+        b"lpush" => lpush(args, list_map).await.unwrap_or(Null),
+        b"lrange" => lrange(args, list_map).await.unwrap_or(Array(Vec::new())),
+        b"llen" => llen(args, list_map).await.unwrap_or(Integer(0)),
+        b"lpop" => lpop(args, list_map).await.unwrap_or(NullBulkString),
+        b"blpop" => blpop(args, list_map, transaction)
+            .await
+            .unwrap_or(NullArray),
+        b"incr" => incr(args, variable_map).await.unwrap_or(Null),
+        _ => Null,
+    }
+}
+
+pub async fn exec(
+    variable_map: VariableMap,
+    list_map: Arc<ListMap>,
+    transaction: &mut Transaction,
+) -> RespType {
+    if let Some(command_queue) = transaction.start().await {
+        let mut result = Vec::new();
+
+        for value in command_queue {
+            let command_result = Box::pin(resolve_command(
+                &value,
+                variable_map.clone(),
+                list_map.clone(),
+                transaction,
+            ))
+            .await;
+
+            result.push(command_result);
+        }
+
+        transaction.close();
+
+        Array(result)
+    } else {
+        SimpleError(Bytes::from_static(b"ERR EXEC without MULTI"))
+    }
+}
 
 pub fn multi(prompt: &[Bytes], transaction: &mut Transaction) -> RespType {
     if transaction.is_open() {
@@ -86,7 +158,7 @@ pub async fn get(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> 
 
         None
     } else {
-        let stringified = match value.value() {
+        let stringified = match value.variable_type() {
             VariableType::String(string) => string.clone(),
             VariableType::Integer(integer) => i64_to_ascii_digit_bytes(*integer).into(),
         };
@@ -95,49 +167,57 @@ pub async fn get(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> 
     }
 }
 
-pub async fn rpush(
-    args: &[Bytes],
-    list_map: ListMap,
-    availability_condvar: ArcCondVarNotificator,
-) -> Option<RespType> {
+pub async fn rpush(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
     let list_name = args.first()?;
 
-    let mut list_map = list_map.write().await;
+    let list_map_read_lock = list_map.list_read_lock().await;
 
-    let list_len = match list_map.get_mut(list_name) {
+    let iter = args[1..].iter().cloned();
+
+    let list_len = match list_map_read_lock.get(list_name) {
         Some(list) => {
-            list.extend(args[1..].iter().cloned());
+            let mut list = list.write().await;
+
+            let prev_len = list.len();
+
+            list.extend(iter);
+
+            list_map.notify(list_name, list.len() - prev_len).await;
 
             list.len()
         }
         None => {
-            let list = args[1..].iter().cloned().collect::<LinkedList<_>>();
+            let list = iter.collect::<LinkedList<_>>();
 
             let list_len = list.len();
 
-            list_map.insert(list_name.clone(), list);
+            drop(list_map_read_lock);
+
+            list_map.insert_list(list_name.clone(), list).await;
+
+            list_map.notify(list_name, list_len).await;
 
             list_len
         }
     };
 
-    availability_condvar.notify(list_len);
-
     Integer(list_len as i64).into()
 }
 
-pub async fn lpush(
-    args: &[Bytes],
-    list_map: ListMap,
-    availability_condvar: ArcCondVarNotificator,
-) -> Option<RespType> {
+pub async fn lpush(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
     let list_name = args.first()?;
 
-    let mut list_map = list_map.write().await;
+    let list_map_read_lock = list_map.list_read_lock().await;
 
-    let list_len = match list_map.get_mut(list_name) {
+    let list_len = match list_map_read_lock.get(list_name) {
         Some(list) => {
+            let mut list = list.write().await;
+
+            let prev_len = list.len();
+
             args[1..].iter().cloned().for_each(|x| list.push_front(x));
+
+            list_map.notify(list_name, list.len() - prev_len).await;
 
             list.len()
         }
@@ -146,23 +226,25 @@ pub async fn lpush(
 
             let list_len = list.len();
 
-            list_map.insert(list_name.clone(), list);
+            drop(list_map_read_lock);
+
+            list_map.insert_list(list_name.clone(), list).await;
+
+            list_map.notify(list_name, list_len).await;
 
             list_len
         }
     };
 
-    availability_condvar.notify(list_len);
-
     Integer(list_len as i64).into()
 }
 
-pub async fn lrange(args: &[Bytes], list_map: ListMap) -> Option<RespType> {
+pub async fn lrange(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
     let list_name = args.first()?;
 
-    let list_map = list_map.read().await;
+    let list_map_read_lock = list_map.list_read_lock().await;
 
-    let list = list_map.get(list_name)?;
+    let list = list_map_read_lock.get(list_name)?.read().await;
 
     let len = list.len() as i64;
 
@@ -200,22 +282,26 @@ pub async fn lrange(args: &[Bytes], list_map: ListMap) -> Option<RespType> {
     Array(vec).into()
 }
 
-pub async fn llen(args: &[Bytes], list_map: ListMap) -> Option<RespType> {
+pub async fn llen(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
     let list_name = args.first()?;
 
-    let list_map = list_map.read().await;
-
-    let len = list_map.get(list_name)?.len() as i64;
+    let len = list_map
+        .list_read_lock()
+        .await
+        .get(list_name)?
+        .read()
+        .await
+        .len() as i64;
 
     Integer(len).into()
 }
 
-pub async fn lpop(args: &[Bytes], list_map: ListMap) -> Option<RespType> {
+pub async fn lpop(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
     let list_name = args.first()?;
 
-    let mut list_map = list_map.write().await;
+    let list_map_read_lock = list_map.list_read_lock().await;
 
-    let list = list_map.get_mut(list_name)?;
+    let mut list = list_map_read_lock.get(list_name)?.write().await;
 
     match args.get(1).cloned().map(get_usize) {
         Some(Some(num)) => {
@@ -239,36 +325,36 @@ pub async fn lpop(args: &[Bytes], list_map: ListMap) -> Option<RespType> {
 
 pub async fn blpop(
     args: &[Bytes],
-    list_map: ListMap,
-    availability_condvar: ArcCondVarNotificator,
+    list_map: Arc<ListMap>,
+    transaction: &mut Transaction,
 ) -> Option<RespType> {
     let list_name = args.first()?;
 
     let timeout = args.get(1).cloned().and_then(get_f64)?;
 
-    let mut list_map_guard = list_map.write().await;
+    list_map
+        .insert_list(list_name.clone(), LinkedList::new())
+        .await;
 
-    let the_list_does_not_exist_or_is_empty =
-        !matches!(list_map_guard.get_mut(list_name), Some(list) if !list_name.is_empty());
+    let list_write_lock = list_map.list_read_lock().await.get(list_name).cloned()?;
 
-    let mut list_map_guard = if the_list_does_not_exist_or_is_empty {
+    let list_write_guard = list_write_lock.write().await;
+
+    let mut list_write_guard = if list_write_guard.is_empty() && !transaction.is_open() {
         if timeout == 0_f64 {
-            availability_condvar
-                .rw_write_wait(&list_map, list_map_guard)
-                .await
+            list_map
+                .subscribe(list_name, &list_write_lock, list_write_guard)
+                .await?
         } else {
-            tokio::time::timeout(
-                Duration::from_secs_f64(timeout),
-                availability_condvar.rw_write_wait(&list_map, list_map_guard),
-            )
-            .await
-            .ok()?
+            list_map
+                .subscribe_with_timeout(list_name, &list_write_lock, list_write_guard, timeout)
+                .await?
         }
     } else {
-        list_map_guard
+        list_write_guard
     };
 
-    let element = list_map_guard.get_mut(list_name)?.pop_front()?;
+    let element = list_write_guard.pop_front()?;
 
     Array(vec![BulkString(list_name.clone()), BulkString(element)]).into()
 }
@@ -287,12 +373,10 @@ pub async fn incr(args: &[Bytes], variable_map: VariableMap) -> Option<RespType>
         })
         .or_insert(Value::new(VariableType::Integer(0)));
 
-    match value.value_mut() {
-        VariableType::String(_) => RespType::SimpleError(
-            "ERR value is not an integer or out of range"
-                .as_bytes()
-                .into(),
-        ),
+    match value.variable_type_mut() {
+        VariableType::String(_) => RespType::SimpleError(Bytes::from_static(
+            b"ERR value is not an integer or out of range",
+        )),
         VariableType::Integer(integer) => {
             *integer += 1;
             RespType::Integer(*integer)

@@ -1,56 +1,14 @@
-use std::{
-    collections::{HashMap, LinkedList},
-    ops::{AddAssign, SubAssign},
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::HashMap, mem, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use tokio::{
-    sync::{RwLock, RwLockWriteGuard},
+    sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock},
     time::Instant,
 };
-use tokio_condvar::Condvar;
 
 pub type Key = Bytes;
 pub type VariableMap = Arc<RwLock<HashMap<Key, Value>>>;
-pub type ListMap = Arc<RwLock<HashMap<Key, LinkedList<Bytes>>>>;
-pub type ArcCondVarNotificator = Arc<CondVarNotificator>;
-
-pub struct CondVarNotificator {
-    condvar: Condvar,
-    number_of_observers: Mutex<usize>,
-}
-
-impl CondVarNotificator {
-    pub fn new() -> Self {
-        Self {
-            condvar: Condvar::new(),
-            number_of_observers: Mutex::new(0),
-        }
-    }
-
-    pub fn notify(&self, number_of_notifications: usize) {
-        let mut number_of_observer = self.number_of_observers.lock().unwrap();
-        let non = number_of_observer.min(number_of_notifications);
-
-        (0..non).for_each(|_| self.condvar.notify_one());
-
-        number_of_observer.sub_assign(non);
-    }
-
-    pub fn rw_write_wait<'a, T>(
-        &self,
-        lock: &'a RwLock<T>,
-        guard: RwLockWriteGuard<'a, T>,
-    ) -> impl Future<Output = RwLockWriteGuard<'a, T>> {
-        let mut number_of_observer = self.number_of_observers.lock().unwrap();
-        number_of_observer.add_assign(1);
-        drop(number_of_observer);
-
-        self.condvar.rw_write_wait(lock, guard)
-    }
-}
+type CommandQueue = Vec<Vec<Bytes>>;
 
 pub enum VariableType {
     String(Bytes),
@@ -88,11 +46,11 @@ impl Value {
         }
     }
 
-    pub fn value(&self) -> &VariableType {
+    pub fn variable_type(&self) -> &VariableType {
         &self.value
     }
 
-    pub fn value_mut(&mut self) -> &mut VariableType {
+    pub fn variable_type_mut(&mut self) -> &mut VariableType {
         &mut self.value
     }
 
@@ -104,29 +62,71 @@ impl Value {
     }
 }
 
-pub struct Transaction(Option<Vec<Vec<Bytes>>>);
+#[derive(Clone)]
+pub struct TransactionRequestSingleton(Arc<RwLock<()>>);
 
-impl Transaction {
+impl TransactionRequestSingleton {
     pub fn new() -> Self {
-        Self(None)
+        Self(Arc::new(RwLock::new(())))
     }
 
+    pub async fn get_transaction(&self) -> Transaction {
+        Transaction::Closed(self.clone().0.read_owned().await)
+    }
+}
+
+pub enum Transaction {
+    Transition,
+    Closed(OwnedRwLockReadGuard<()>),
+    InExecution(OwnedRwLockWriteGuard<()>),
+    Open {
+        guard: OwnedRwLockReadGuard<()>,
+        command_queue: CommandQueue,
+    },
+}
+
+impl Transaction {
     pub fn is_open(&self) -> bool {
-        self.0.is_some()
+        !matches!(self, Self::Closed(_))
     }
 
     pub fn open(&mut self) {
-        self.0 = Some(Vec::new())
-    }
-
-    pub fn push(&mut self, command: Vec<Bytes>) {
-        if let Some(queue) = &mut self.0 {
-            queue.push(command);
+        if let Self::Closed(guard) = mem::replace(self, Self::Transition) {
+            *self = Self::Open {
+                guard,
+                command_queue: Vec::new(),
+            }
         }
     }
 
-    pub fn close(&mut self) -> Option<Vec<Vec<Bytes>>> {
-        self.0.take()
+    pub fn push(&mut self, command: Vec<Bytes>) {
+        if let Self::Open { command_queue, .. } = self {
+            command_queue.push(command);
+        }
+    }
+
+    pub async fn start(&mut self) -> Option<CommandQueue> {
+        if let Self::Open {
+            guard,
+            command_queue,
+        } = mem::replace(self, Self::Transition)
+        {
+            let lock = OwnedRwLockReadGuard::rwlock(&guard).clone();
+
+            drop(guard);
+
+            *self = Self::InExecution(lock.write_owned().await);
+
+            Some(command_queue)
+        } else {
+            None
+        }
+    }
+
+    pub fn close(&mut self) {
+        if let Self::InExecution(guard) = mem::replace(self, Self::Transition) {
+            *self = Self::Closed(guard.downgrade());
+        }
     }
 }
 
@@ -168,6 +168,7 @@ pub fn get_i64(slice: Bytes) -> Option<i64> {
         })
         .map(|x| x * multiplier)
 }
+
 pub fn usize_to_ascii_digit_bytes(value: usize) -> Vec<u8> {
     if value == 0 {
         return vec![b'0'];
