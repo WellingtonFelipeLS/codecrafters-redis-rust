@@ -124,6 +124,20 @@ impl Transaction {
         }
     }
 
+    pub fn discard(&mut self) -> bool {
+        let prev_state = mem::take(&mut self.0);
+        if let InnerTransaction::Open {
+            permission_to_run, ..
+        } = prev_state
+        {
+            self.0 = InnerTransaction::Closed(permission_to_run);
+            true
+        } else {
+            self.0 = prev_state;
+            false
+        }
+    }
+
     pub async fn wait_permission(&mut self, trs: TransactionRequestSingleton) {
         use InnerTransaction::*;
 

@@ -32,6 +32,7 @@ pub async fn resolve_command(
                 multi(prompt, transaction)
             }
         }
+        b"discard" => discard(transaction),
         _ if transaction.is_open() => multi(prompt, transaction),
         b"echo" => echo(args),
         b"ping" => ping(),
@@ -88,6 +89,14 @@ pub fn multi(prompt: &[Bytes], transaction: &mut Transaction) -> RespType {
     } else {
         transaction.open();
         SimpleString(Bytes::from_static(b"OK"))
+    }
+}
+
+pub fn discard(transaction: &mut Transaction) -> RespType {
+    if transaction.discard() {
+        SimpleString(Bytes::from_static(b"OK"))
+    } else {
+        SimpleError(Bytes::from_static(b"ERR DISCARD without MULTI"))
     }
 }
 
