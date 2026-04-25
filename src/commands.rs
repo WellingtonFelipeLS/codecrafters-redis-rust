@@ -25,7 +25,32 @@ pub async fn resolve_command(
 
     let args = &prompt[1..];
 
-    match command.as_slice() {
+    if subscriptions.is_empty() {
+        resolve_command_in_standard_mode(
+            &command,
+            args,
+            prompt,
+            variable_map,
+            list_map,
+            transaction,
+            subscriptions,
+        )
+        .await
+    } else {
+        resolve_command_in_subscribed_mode(&command, args, subscriptions).await
+    }
+}
+
+async fn resolve_command_in_standard_mode(
+    command: &[u8],
+    args: &[Bytes],
+    prompt: &[Bytes],
+    variable_map: VariableMap,
+    list_map: Arc<ListMap>,
+    transaction: &mut Transaction,
+    subscriptions: &mut HashSet<Bytes>,
+) -> RespType {
+    match command {
         b"exec" => exec(variable_map, list_map, transaction, subscriptions).await,
         b"multi" => {
             if transaction.is_open() {
@@ -54,6 +79,30 @@ pub async fn resolve_command(
         b"incr" => incr(args, variable_map).await.unwrap_or(Null),
         b"subscribe" => subscribe(args, subscriptions),
         _ => Null,
+    }
+}
+
+async fn resolve_command_in_subscribed_mode(
+    command: &[u8],
+    args: &[Bytes],
+    subscriptions: &mut HashSet<Bytes>,
+) -> RespType {
+    match command {
+        b"subscribe" => subscribe(args, subscriptions),
+        b"unsubscribe" => SimpleString(Bytes::from_static(b"To be implemented...")),
+        b"psubscribe" => SimpleString(Bytes::from_static(b"To be implemented...")),
+        b"punsubscribe" => SimpleString(Bytes::from_static(b"To be implemented...")),
+        b"ping" => SimpleString(Bytes::from_static(b"To be implemented...")),
+        b"quit" => SimpleString(Bytes::from_static(b"To be implemented...")),
+        x => {
+            let mut message = BytesMut::new();
+
+            message.put_slice(b"ERR can't execute '");
+            message.put(x);
+            message.put_slice(b"': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context");
+
+            SimpleError(message.freeze())
+        }
     }
 }
 
