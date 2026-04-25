@@ -62,7 +62,7 @@ async fn resolve_command_in_standard_mode(
         b"discard" => discard(transaction),
         _ if transaction.is_open() => multi(prompt, transaction),
         b"echo" => echo(args),
-        b"ping" => ping(),
+        b"ping" => ping_in_standard_mode(),
         b"type" => type_command(args, variable_map)
             .await
             .unwrap_or(SimpleString(Bytes::from_static(b"none"))),
@@ -92,7 +92,7 @@ async fn resolve_command_in_subscribed_mode(
         b"unsubscribe" => SimpleString(Bytes::from_static(b"To be implemented...")),
         b"psubscribe" => SimpleString(Bytes::from_static(b"To be implemented...")),
         b"punsubscribe" => SimpleString(Bytes::from_static(b"To be implemented...")),
-        b"ping" => SimpleString(Bytes::from_static(b"To be implemented...")),
+        b"ping" => ping_in_subscribed_mode(),
         b"quit" => SimpleString(Bytes::from_static(b"To be implemented...")),
         x => {
             let mut message = BytesMut::new();
@@ -106,7 +106,7 @@ async fn resolve_command_in_subscribed_mode(
     }
 }
 
-pub async fn exec(
+async fn exec(
     variable_map: VariableMap,
     list_map: Arc<ListMap>,
     transaction: &mut Transaction,
@@ -136,7 +136,7 @@ pub async fn exec(
     }
 }
 
-pub fn multi(prompt: &[Bytes], transaction: &mut Transaction) -> RespType {
+fn multi(prompt: &[Bytes], transaction: &mut Transaction) -> RespType {
     if transaction.is_open() {
         transaction.push(prompt.to_vec());
         SimpleString(Bytes::from_static(b"QUEUED"))
@@ -146,7 +146,7 @@ pub fn multi(prompt: &[Bytes], transaction: &mut Transaction) -> RespType {
     }
 }
 
-pub fn discard(transaction: &mut Transaction) -> RespType {
+fn discard(transaction: &mut Transaction) -> RespType {
     if transaction.discard() {
         SimpleString(Bytes::from_static(b"OK"))
     } else {
@@ -154,7 +154,7 @@ pub fn discard(transaction: &mut Transaction) -> RespType {
     }
 }
 
-pub fn echo(args: &[Bytes]) -> RespType {
+fn echo(args: &[Bytes]) -> RespType {
     let mut result = args.iter().fold(BytesMut::new(), |mut acc, bytes| {
         acc.put_slice(bytes);
         acc.put_u8(b' ');
@@ -166,11 +166,18 @@ pub fn echo(args: &[Bytes]) -> RespType {
     BulkString(result.freeze())
 }
 
-pub fn ping() -> RespType {
+fn ping_in_standard_mode() -> RespType {
     SimpleString(Bytes::from_static(b"PONG"))
 }
 
-pub async fn type_command(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
+fn ping_in_subscribed_mode() -> RespType {
+    Array(vec![
+        BulkString(Bytes::from_static(b"pong")),
+        BulkString(Bytes::new()),
+    ])
+}
+
+async fn type_command(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
     let key = args.first()?;
 
     variable_map
@@ -181,7 +188,7 @@ pub async fn type_command(args: &[Bytes], variable_map: VariableMap) -> Option<R
         .map(SimpleString)
 }
 
-pub async fn set(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
+async fn set(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
     let key = args.first()?;
 
     let value = args.get(1)?;
@@ -209,7 +216,7 @@ pub async fn set(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> 
     SimpleString(Bytes::from_static(b"OK")).into()
 }
 
-pub async fn get(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
+async fn get(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
     let key = args.first()?;
 
     let mut variable_map = variable_map.write().await;
@@ -230,7 +237,7 @@ pub async fn get(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> 
     }
 }
 
-pub async fn rpush(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
+async fn rpush(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
     let list_name = args.first()?;
 
     let list_map_read_lock = list_map.list_read_lock().await;
@@ -267,7 +274,7 @@ pub async fn rpush(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
     Integer(list_len as i64).into()
 }
 
-pub async fn lpush(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
+async fn lpush(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
     let list_name = args.first()?;
 
     let list_map_read_lock = list_map.list_read_lock().await;
@@ -302,7 +309,7 @@ pub async fn lpush(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
     Integer(list_len as i64).into()
 }
 
-pub async fn lrange(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
+async fn lrange(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
     let list_name = args.first()?;
 
     let list_map_read_lock = list_map.list_read_lock().await;
@@ -345,7 +352,7 @@ pub async fn lrange(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> 
     Array(vec).into()
 }
 
-pub async fn llen(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
+async fn llen(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
     let list_name = args.first()?;
 
     let len = list_map
@@ -359,7 +366,7 @@ pub async fn llen(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
     Integer(len).into()
 }
 
-pub async fn lpop(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
+async fn lpop(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
     let list_name = args.first()?;
 
     let list_map_read_lock = list_map.list_read_lock().await;
@@ -386,7 +393,7 @@ pub async fn lpop(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
     }
 }
 
-pub async fn blpop(
+async fn blpop(
     args: &[Bytes],
     list_map: Arc<ListMap>,
     transaction: &mut Transaction,
@@ -422,7 +429,7 @@ pub async fn blpop(
     Array(vec![BulkString(list_name.clone()), BulkString(element)]).into()
 }
 
-pub async fn incr(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
+async fn incr(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
     let key = args.first()?;
 
     let mut variable_map = variable_map.write().await;
@@ -448,7 +455,7 @@ pub async fn incr(args: &[Bytes], variable_map: VariableMap) -> Option<RespType>
     .into()
 }
 
-pub fn subscribe(args: &[Bytes], subscriptions: &mut HashSet<Bytes>) -> RespType {
+fn subscribe(args: &[Bytes], subscriptions: &mut HashSet<Bytes>) -> RespType {
     let channel_name = args.first().cloned().unwrap();
 
     subscriptions.insert(channel_name.clone());
