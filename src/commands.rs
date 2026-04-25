@@ -50,6 +50,7 @@ pub async fn resolve_command(
             .await
             .unwrap_or(NullArray),
         b"incr" => incr(args, variable_map).await.unwrap_or(Null),
+        b"subscribe" => subscribe(args),
         _ => Null,
     }
 }
@@ -392,4 +393,12 @@ pub async fn incr(args: &[Bytes], variable_map: VariableMap) -> Option<RespType>
         }
     }
     .into()
+}
+
+pub fn subscribe(args: &[Bytes]) -> RespType {
+    Array(vec![
+        BulkString(Bytes::from_static(b"subscribe")),
+        BulkString(args.first().cloned().unwrap()),
+        Integer(1),
+    ])
 }
