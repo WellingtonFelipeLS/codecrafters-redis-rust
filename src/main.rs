@@ -3,7 +3,11 @@ mod list_map;
 mod resp_parser;
 mod utils;
 
-use std::{collections::HashMap, io, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    io,
+    sync::Arc,
+};
 
 use bytes::BytesMut;
 use tokio::{
@@ -27,6 +31,7 @@ async fn process_commands(
 ) -> io::Result<()> {
     let mut input = BytesMut::with_capacity(1024);
     let mut transaction = Transaction::new();
+    let mut subscriptions = HashSet::new();
 
     while let Ok(num_bytes_readed) = stream.read_buf(&mut input).await
         && num_bytes_readed != 0
@@ -41,6 +46,7 @@ async fn process_commands(
                 variable_map.clone(),
                 list_map.clone(),
                 &mut transaction,
+                &mut subscriptions,
             )
             .await
         } else {

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::{collections::LinkedList, time::Duration};
 
@@ -13,6 +14,7 @@ pub async fn resolve_command(
     variable_map: VariableMap,
     list_map: Arc<ListMap>,
     transaction: &mut Transaction,
+    subscriptions: &mut HashSet<Bytes>,
 ) -> RespType {
     use RespType::*;
 
@@ -24,7 +26,7 @@ pub async fn resolve_command(
     let args = &prompt[1..];
 
     match command.as_slice() {
-        b"exec" => exec(variable_map, list_map, transaction).await,
+        b"exec" => exec(variable_map, list_map, transaction, subscriptions).await,
         b"multi" => {
             if transaction.is_open() {
                 SimpleError(Bytes::from_static(b"ERR MULTI calls can not be nested"))
@@ -50,7 +52,7 @@ pub async fn resolve_command(
             .await
             .unwrap_or(NullArray),
         b"incr" => incr(args, variable_map).await.unwrap_or(Null),
-        b"subscribe" => subscribe(args),
+        b"subscribe" => subscribe(args, subscriptions),
         _ => Null,
     }
 }
@@ -59,6 +61,7 @@ pub async fn exec(
     variable_map: VariableMap,
     list_map: Arc<ListMap>,
     transaction: &mut Transaction,
+    subscriptions: &mut HashSet<Bytes>,
 ) -> RespType {
     if let Some(command_queue) = transaction.start().await {
         let mut result = Vec::new();
@@ -69,6 +72,7 @@ pub async fn exec(
                 variable_map.clone(),
                 list_map.clone(),
                 transaction,
+                subscriptions,
             ))
             .await;
 
@@ -395,10 +399,14 @@ pub async fn incr(args: &[Bytes], variable_map: VariableMap) -> Option<RespType>
     .into()
 }
 
-pub fn subscribe(args: &[Bytes]) -> RespType {
+pub fn subscribe(args: &[Bytes], subscriptions: &mut HashSet<Bytes>) -> RespType {
+    let channel_name = args.first().cloned().unwrap();
+
+    subscriptions.insert(channel_name.clone());
+
     Array(vec![
         BulkString(Bytes::from_static(b"subscribe")),
-        BulkString(args.first().cloned().unwrap()),
-        Integer(1),
+        BulkString(channel_name),
+        Integer(subscriptions.len() as i64),
     ])
 }
