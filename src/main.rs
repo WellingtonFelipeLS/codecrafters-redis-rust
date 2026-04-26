@@ -3,11 +3,7 @@ mod list_map;
 mod resp_parser;
 mod utils;
 
-use std::{
-    collections::{HashMap, HashSet},
-    io,
-    sync::Arc,
-};
+use std::{collections::HashMap, io, sync::Arc};
 
 use bytes::BytesMut;
 use tokio::{
@@ -20,18 +16,18 @@ use crate::{
     commands::resolve_command,
     list_map::ListMap,
     resp_parser::{RespParser, RespType},
-    utils::{Transaction, TransactionRequestSingleton, VariableMap},
+    utils::{PubSubClient, PubSubManager, Transaction, TransactionRequestManager, VariableMap},
 };
 
 async fn process_commands(
     mut stream: TcpStream,
     variable_map: VariableMap,
     list_map: Arc<ListMap>,
-    trs: TransactionRequestSingleton,
+    trs: TransactionRequestManager,
+    mut pub_sub_client: PubSubClient,
 ) -> io::Result<()> {
     let mut input = BytesMut::with_capacity(1024);
     let mut transaction = Transaction::new();
-    let mut subscriptions = HashSet::new();
 
     while let Ok(num_bytes_readed) = stream.read_buf(&mut input).await
         && num_bytes_readed != 0
@@ -46,7 +42,7 @@ async fn process_commands(
                 variable_map.clone(),
                 list_map.clone(),
                 &mut transaction,
-                &mut subscriptions,
+                &mut pub_sub_client,
             )
             .await
         } else {
@@ -68,7 +64,8 @@ async fn main() -> io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:6379").await?;
     let variable_map = Arc::new(RwLock::new(HashMap::new()));
     let list_map = Arc::new(ListMap::new());
-    let transaction_request_singleton = TransactionRequestSingleton::new();
+    let transaction_request_singleton = TransactionRequestManager::new();
+    let pub_sub_manager = PubSubManager::new();
 
     loop {
         match listener.accept().await {
@@ -78,6 +75,7 @@ async fn main() -> io::Result<()> {
                     variable_map.clone(),
                     list_map.clone(),
                     transaction_request_singleton.clone(),
+                    pub_sub_manager.pub_sub_client_factory(),
                 ));
             }
             Err(e) => {

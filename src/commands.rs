@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::{collections::LinkedList, time::Duration};
 
@@ -6,7 +5,9 @@ use bytes::{BufMut, Bytes, BytesMut};
 
 use crate::list_map::ListMap;
 use crate::resp_parser::RespType::{self, *};
-use crate::utils::{Transaction, Value, VariableMap, VariableType, get_i64, get_usize};
+use crate::utils::{
+    PubSubClient, Transaction, Value, VariableMap, VariableType, get_i64, get_usize,
+};
 use crate::utils::{get_f64, i64_to_ascii_digit_bytes};
 
 pub async fn resolve_command(
@@ -14,7 +15,7 @@ pub async fn resolve_command(
     variable_map: VariableMap,
     list_map: Arc<ListMap>,
     transaction: &mut Transaction,
-    subscriptions: &mut HashSet<Bytes>,
+    subscriptions: &mut PubSubClient,
 ) -> RespType {
     use RespType::*;
 
@@ -25,7 +26,9 @@ pub async fn resolve_command(
 
     let args = &prompt[1..];
 
-    if subscriptions.is_empty() {
+    if subscriptions.in_subscribed_mode() {
+        resolve_command_in_subscribed_mode(&command, args, subscriptions).await
+    } else {
         resolve_command_in_standard_mode(
             &command,
             args,
@@ -36,8 +39,6 @@ pub async fn resolve_command(
             subscriptions,
         )
         .await
-    } else {
-        resolve_command_in_subscribed_mode(&command, args, subscriptions).await
     }
 }
 
@@ -48,10 +49,10 @@ async fn resolve_command_in_standard_mode(
     variable_map: VariableMap,
     list_map: Arc<ListMap>,
     transaction: &mut Transaction,
-    subscriptions: &mut HashSet<Bytes>,
+    pub_sub_client: &mut PubSubClient,
 ) -> RespType {
     match command {
-        b"exec" => exec(variable_map, list_map, transaction, subscriptions).await,
+        b"exec" => exec(variable_map, list_map, transaction, pub_sub_client).await,
         b"multi" => {
             if transaction.is_open() {
                 SimpleError(Bytes::from_static(b"ERR MULTI calls can not be nested"))
@@ -77,7 +78,8 @@ async fn resolve_command_in_standard_mode(
             .await
             .unwrap_or(NullArray),
         b"incr" => incr(args, variable_map).await.unwrap_or(Null),
-        b"subscribe" => subscribe(args, subscriptions),
+        b"subscribe" => subscribe(args, pub_sub_client).await.unwrap_or(Null),
+        b"publish" => publish(args, pub_sub_client).await.unwrap_or(Null),
         _ => Null,
     }
 }
@@ -85,10 +87,10 @@ async fn resolve_command_in_standard_mode(
 async fn resolve_command_in_subscribed_mode(
     command: &[u8],
     args: &[Bytes],
-    subscriptions: &mut HashSet<Bytes>,
+    pub_sub_client: &mut PubSubClient,
 ) -> RespType {
     match command {
-        b"subscribe" => subscribe(args, subscriptions),
+        b"subscribe" => subscribe(args, pub_sub_client).await.unwrap_or(Null),
         b"unsubscribe" => SimpleString(Bytes::from_static(b"To be implemented...")),
         b"psubscribe" => SimpleString(Bytes::from_static(b"To be implemented...")),
         b"punsubscribe" => SimpleString(Bytes::from_static(b"To be implemented...")),
@@ -110,7 +112,7 @@ async fn exec(
     variable_map: VariableMap,
     list_map: Arc<ListMap>,
     transaction: &mut Transaction,
-    subscriptions: &mut HashSet<Bytes>,
+    subscriptions: &mut PubSubClient,
 ) -> RespType {
     if let Some(command_queue) = transaction.start().await {
         let mut result = Vec::new();
@@ -455,14 +457,26 @@ async fn incr(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
     .into()
 }
 
-fn subscribe(args: &[Bytes], subscriptions: &mut HashSet<Bytes>) -> RespType {
-    let channel_name = args.first().cloned().unwrap();
+async fn subscribe(args: &[Bytes], pub_sub_client: &mut PubSubClient) -> Option<RespType> {
+    let channel = args.first().cloned()?;
 
-    subscriptions.insert(channel_name.clone());
+    let number_of_subscriptions = pub_sub_client.subscribe(channel.clone()).await;
 
     Array(vec![
         BulkString(Bytes::from_static(b"subscribe")),
-        BulkString(channel_name),
-        Integer(subscriptions.len() as i64),
+        BulkString(channel),
+        Integer(number_of_subscriptions as i64),
     ])
+    .into()
+}
+
+async fn publish(args: &[Bytes], pub_sub_client: &mut PubSubClient) -> Option<RespType> {
+    let (channel, message) = match args {
+        [a, b] => (a.clone(), b.clone()),
+        _ => return None,
+    };
+
+    let number_of_subscribers = pub_sub_client.publish(channel, message).await;
+
+    Integer(number_of_subscribers as i64).into()
 }
