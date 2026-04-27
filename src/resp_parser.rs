@@ -8,7 +8,7 @@ use crate::utils::{
     get_f64, get_i64, get_usize, i64_to_ascii_digit_bytes, usize_to_ascii_digit_bytes,
 };
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone)]
 pub enum RespType {
     SimpleString(Bytes),
     SimpleError(Bytes),

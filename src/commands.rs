@@ -4,10 +4,9 @@ use std::{collections::LinkedList, time::Duration};
 use bytes::{BufMut, Bytes, BytesMut};
 
 use crate::list_map::ListMap;
+use crate::pub_sub::PubSubClient;
 use crate::resp_parser::RespType::{self, *};
-use crate::utils::{
-    PubSubClient, Transaction, Value, VariableMap, VariableType, get_i64, get_usize,
-};
+use crate::utils::{Transaction, Value, VariableMap, VariableType, get_i64, get_usize};
 use crate::utils::{get_f64, i64_to_ascii_digit_bytes};
 
 pub async fn resolve_command(
@@ -475,6 +474,12 @@ async fn publish(args: &[Bytes], pub_sub_client: &mut PubSubClient) -> Option<Re
         [a, b] => (a.clone(), b.clone()),
         _ => return None,
     };
+
+    let message = Array(vec![
+        BulkString(Bytes::from_static(b"message")),
+        BulkString(channel.clone()),
+        BulkString(message),
+    ]);
 
     let number_of_subscribers = pub_sub_client.publish(channel, message).await;
 

@@ -1,5 +1,6 @@
 mod commands;
 mod list_map;
+mod pub_sub;
 mod resp_parser;
 mod utils;
 
@@ -9,27 +10,39 @@ use bytes::BytesMut;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::RwLock,
+    sync::{RwLock, mpsc},
 };
 
 use crate::{
     commands::resolve_command,
     list_map::ListMap,
+    pub_sub::PubSubManager,
     resp_parser::{RespParser, RespType},
-    utils::{PubSubClient, PubSubManager, Transaction, TransactionRequestManager, VariableMap},
+    utils::{Transaction, TransactionRequestManager, VariableMap},
 };
 
 async fn process_commands(
-    mut stream: TcpStream,
+    stream: TcpStream,
     variable_map: VariableMap,
     list_map: Arc<ListMap>,
     trs: TransactionRequestManager,
-    mut pub_sub_client: PubSubClient,
+    pub_sub_manager: PubSubManager,
 ) -> io::Result<()> {
     let mut input = BytesMut::with_capacity(1024);
     let mut transaction = Transaction::new();
 
-    while let Ok(num_bytes_readed) = stream.read_buf(&mut input).await
+    let (mut reader, mut writer) = stream.into_split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<RespType>();
+
+    tokio::spawn(async move {
+        while let Some(message) = rx.recv().await {
+            let _ = writer.write_all(&RespParser::encode(&message)).await;
+        }
+    });
+
+    let mut pub_sub_client = pub_sub_manager.pub_sub_client_factory(tx.clone());
+
+    while let Ok(num_bytes_readed) = reader.read_buf(&mut input).await
         && num_bytes_readed != 0
     {
         transaction.wait_permission(trs.clone()).await;
@@ -49,7 +62,7 @@ async fn process_commands(
             RespType::Null
         };
 
-        stream.write_all(&RespParser::encode(&response)).await?;
+        let _ = tx.send(response);
 
         input.reserve(1024);
 
@@ -75,7 +88,7 @@ async fn main() -> io::Result<()> {
                     variable_map.clone(),
                     list_map.clone(),
                     transaction_request_singleton.clone(),
-                    pub_sub_manager.pub_sub_client_factory(),
+                    pub_sub_manager.clone(),
                 ));
             }
             Err(e) => {

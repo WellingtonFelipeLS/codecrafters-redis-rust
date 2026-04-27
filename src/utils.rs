@@ -2,10 +2,7 @@ use std::{collections::HashMap, mem, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use tokio::{
-    sync::{
-        OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock,
-        watch::{self, Receiver, Sender},
-    },
+    sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock},
     time::Instant,
 };
 
@@ -200,85 +197,6 @@ impl Transaction {
         if let InnerTransaction::InExecution(Some(permission_to_execute)) = mem::take(&mut self.0) {
             self.0 = InnerTransaction::Closed(permission_to_execute.downgrade().into());
         }
-    }
-}
-
-#[derive(Clone)]
-pub struct PubSubManager(Arc<RwLock<HashMap<Bytes, Sender<Bytes>>>>);
-
-pub struct PubSubClient {
-    subscriptions: HashMap<Bytes, Receiver<Bytes>>,
-    pub_sub_manager: PubSubManager,
-}
-
-impl PubSubManager {
-    pub fn new() -> Self {
-        Self(Arc::new(RwLock::new(HashMap::new())))
-    }
-
-    async fn subscribe(&self, channel: Bytes, subscriptions: &mut HashMap<Bytes, Receiver<Bytes>>) {
-        let read_lock = self.0.read().await;
-
-        let rx = if read_lock.contains_key(&channel) {
-            read_lock.get(&channel).map(|x| x.subscribe()).unwrap()
-        } else {
-            drop(read_lock);
-
-            let mut write_lock = self.0.write().await;
-
-            write_lock
-                .entry(channel.clone())
-                .or_insert_with(|| watch::channel(Bytes::new()).0)
-                .subscribe()
-        };
-
-        subscriptions.entry(channel).or_insert(rx.clone());
-    }
-
-    pub async fn publish(&self, channel: Bytes, message: Bytes) -> usize {
-        let read_lock = self.0.read().await;
-
-        let tx = if read_lock.contains_key(&channel) {
-            read_lock.get(&channel).cloned().unwrap()
-        } else {
-            drop(read_lock);
-
-            let mut write_lock = self.0.write().await;
-
-            write_lock
-                .entry(channel.clone())
-                .or_insert_with(|| watch::channel(Bytes::new()).0)
-                .clone()
-        };
-
-        let _ = tx.send(message);
-
-        tx.receiver_count()
-    }
-
-    pub fn pub_sub_client_factory(&self) -> PubSubClient {
-        PubSubClient {
-            subscriptions: HashMap::new(),
-            pub_sub_manager: self.clone(),
-        }
-    }
-}
-
-impl PubSubClient {
-    pub async fn subscribe(&mut self, channel: Bytes) -> usize {
-        self.pub_sub_manager
-            .subscribe(channel, &mut self.subscriptions)
-            .await;
-
-        self.subscriptions.len()
-    }
-
-    pub async fn publish(&self, channel: Bytes, message: Bytes) -> usize {
-        self.pub_sub_manager.publish(channel, message).await
-    }
-
-    pub fn in_subscribed_mode(&self) -> bool {
-        !self.subscriptions.is_empty()
     }
 }
 
