@@ -79,6 +79,7 @@ async fn resolve_command_in_standard_mode(
         b"incr" => incr(args, variable_map).await.unwrap_or(Null),
         b"subscribe" => subscribe(args, pub_sub_client).await.unwrap_or(Null),
         b"publish" => publish(args, pub_sub_client).await.unwrap_or(Null),
+        b"watch" => watch(args),
         _ => Null,
     }
 }
@@ -497,4 +498,8 @@ async fn publish(args: &[Bytes], pub_sub_client: &mut PubSubClient) -> Option<Re
     let number_of_subscribers = pub_sub_client.publish(channel, message).await;
 
     Integer(number_of_subscribers as i64).into()
+}
+
+fn watch(_args: &[Bytes]) -> RespType {
+    SimpleString(Bytes::from_static(b"OK"))
 }
