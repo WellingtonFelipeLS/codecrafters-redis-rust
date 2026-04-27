@@ -90,7 +90,7 @@ async fn resolve_command_in_subscribed_mode(
 ) -> RespType {
     match command {
         b"subscribe" => subscribe(args, pub_sub_client).await.unwrap_or(Null),
-        b"unsubscribe" => SimpleString(Bytes::from_static(b"To be implemented...")),
+        b"unsubscribe" => unsubscribe(args, pub_sub_client).await.unwrap_or(Null),
         b"psubscribe" => SimpleString(Bytes::from_static(b"To be implemented...")),
         b"punsubscribe" => SimpleString(Bytes::from_static(b"To be implemented...")),
         b"ping" => ping_in_subscribed_mode(),
@@ -465,6 +465,19 @@ async fn subscribe(args: &[Bytes], pub_sub_client: &mut PubSubClient) -> Option<
         BulkString(Bytes::from_static(b"subscribe")),
         BulkString(channel),
         Integer(number_of_subscriptions as i64),
+    ])
+    .into()
+}
+
+async fn unsubscribe(args: &[Bytes], pub_sub_client: &mut PubSubClient) -> Option<RespType> {
+    let channel = args.first().cloned()?;
+
+    let number_of_remaining_subscriptions = pub_sub_client.unsubscribe(channel.clone()).await;
+
+    Array(vec![
+        BulkString(Bytes::from_static(b"unsubscribe")),
+        BulkString(channel),
+        Integer(number_of_remaining_subscriptions as i64),
     ])
     .into()
 }

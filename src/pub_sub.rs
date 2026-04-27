@@ -13,15 +13,15 @@ use tokio::{
 use crate::resp_parser::RespType;
 
 #[derive(Clone)]
-pub struct PubSubManager(Arc<RwLock<HashMap<Bytes, Sender<RespType>>>>);
+pub struct PubSubServer(Arc<RwLock<HashMap<Bytes, Sender<RespType>>>>);
 
 pub struct PubSubClient {
     subscriptions: HashMap<Bytes, JoinHandle<()>>,
-    pub_sub_manager: PubSubManager,
+    pub_sub_manager: PubSubServer,
     sender: UnboundedSender<RespType>,
 }
 
-impl PubSubManager {
+impl PubSubServer {
     pub fn new() -> Self {
         Self(Arc::new(RwLock::new(HashMap::new())))
     }
@@ -90,11 +90,23 @@ impl PubSubClient {
         self.subscriptions.len()
     }
 
+    pub async fn unsubscribe(&mut self, channel: Bytes) -> usize {
+        self.subscriptions.remove(&channel).map(|x| x.abort());
+
+        self.subscriptions.len()
+    }
+
     pub async fn publish(&self, channel: Bytes, message: RespType) -> usize {
         self.pub_sub_manager.publish(channel, message).await
     }
 
     pub fn in_subscribed_mode(&self) -> bool {
         !self.subscriptions.is_empty()
+    }
+}
+
+impl Drop for PubSubClient {
+    fn drop(&mut self) {
+        self.subscriptions.values().for_each(JoinHandle::abort);
     }
 }

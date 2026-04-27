@@ -16,7 +16,7 @@ use tokio::{
 use crate::{
     commands::resolve_command,
     list_map::ListMap,
-    pub_sub::PubSubManager,
+    pub_sub::PubSubServer,
     resp_parser::{RespParser, RespType},
     utils::{Transaction, TransactionRequestManager, VariableMap},
 };
@@ -26,7 +26,7 @@ async fn process_commands(
     variable_map: VariableMap,
     list_map: Arc<ListMap>,
     trs: TransactionRequestManager,
-    pub_sub_manager: PubSubManager,
+    pub_sub_manager: PubSubServer,
 ) -> io::Result<()> {
     let mut input = BytesMut::with_capacity(1024);
     let mut transaction = Transaction::new();
@@ -78,7 +78,7 @@ async fn main() -> io::Result<()> {
     let variable_map = Arc::new(RwLock::new(HashMap::new()));
     let list_map = Arc::new(ListMap::new());
     let transaction_request_singleton = TransactionRequestManager::new();
-    let pub_sub_manager = PubSubManager::new();
+    let pub_sub_manager = PubSubServer::new();
 
     loop {
         match listener.accept().await {
