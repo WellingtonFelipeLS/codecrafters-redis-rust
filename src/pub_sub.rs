@@ -91,7 +91,9 @@ impl PubSubClient {
     }
 
     pub async fn unsubscribe(&mut self, channel: Bytes) -> usize {
-        self.subscriptions.remove(&channel).map(|x| x.abort());
+        if let Some(x) = self.subscriptions.remove(&channel) {
+            x.abort()
+        }
 
         self.subscriptions.len()
     }

@@ -6,15 +6,18 @@ use bytes::{BufMut, Bytes, BytesMut};
 use crate::list_map::ListMap;
 use crate::pub_sub::PubSubClient;
 use crate::resp_parser::RespType::{self, *};
-use crate::utils::{Transaction, Value, VariableMap, VariableType, get_i64, get_usize};
+use crate::transaction::Transaction;
 use crate::utils::{get_f64, i64_to_ascii_digit_bytes};
+use crate::utils::{get_i64, get_usize};
+use crate::variable_map::{Value, VariableMap, VariableType, WatchedVariables};
 
 pub async fn resolve_command(
     prompt: &[Bytes],
-    variable_map: VariableMap,
+    variable_map: Arc<VariableMap>,
     list_map: Arc<ListMap>,
     transaction: &mut Transaction,
     subscriptions: &mut PubSubClient,
+    watched_variables: &mut WatchedVariables,
 ) -> RespType {
     use RespType::*;
 
@@ -36,31 +39,37 @@ pub async fn resolve_command(
             list_map,
             transaction,
             subscriptions,
+            watched_variables,
         )
         .await
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn resolve_command_in_standard_mode(
     command: &[u8],
     args: &[Bytes],
     prompt: &[Bytes],
-    variable_map: VariableMap,
+    variable_map: Arc<VariableMap>,
     list_map: Arc<ListMap>,
     transaction: &mut Transaction,
     pub_sub_client: &mut PubSubClient,
+    watched_variables: &mut WatchedVariables,
 ) -> RespType {
     match command {
-        b"exec" => exec(variable_map, list_map, transaction, pub_sub_client).await,
-        b"multi" => {
-            if transaction.is_open() {
-                SimpleError(Bytes::from_static(b"ERR MULTI calls can not be nested"))
-            } else {
-                multi(prompt, transaction)
-            }
+        b"exec" => {
+            exec(
+                variable_map,
+                list_map,
+                transaction,
+                pub_sub_client,
+                watched_variables,
+            )
+            .await
         }
+        b"multi" => multi(command, prompt, transaction),
         b"discard" => discard(transaction),
-        _ if transaction.is_open() => multi(prompt, transaction),
+        _ if transaction.is_open() => multi(command, prompt, transaction),
         b"echo" => echo(args),
         b"ping" => ping_in_standard_mode(),
         b"type" => type_command(args, variable_map)
@@ -79,7 +88,7 @@ async fn resolve_command_in_standard_mode(
         b"incr" => incr(args, variable_map).await.unwrap_or(Null),
         b"subscribe" => subscribe(args, pub_sub_client).await.unwrap_or(Null),
         b"publish" => publish(args, pub_sub_client).await.unwrap_or(Null),
-        b"watch" => watch(args),
+        b"watch" => watch(args, variable_map, watched_variables).await,
         _ => Null,
     }
 }
@@ -109,11 +118,17 @@ async fn resolve_command_in_subscribed_mode(
 }
 
 async fn exec(
-    variable_map: VariableMap,
+    variable_map: Arc<VariableMap>,
     list_map: Arc<ListMap>,
     transaction: &mut Transaction,
     subscriptions: &mut PubSubClient,
+    watched_variables: &mut WatchedVariables,
 ) -> RespType {
+    if watched_variables.has_changed() {
+        watched_variables.unwatch();
+        return Null;
+    }
+
     if let Some(command_queue) = transaction.start().await {
         let mut result = Vec::new();
 
@@ -124,6 +139,7 @@ async fn exec(
                 list_map.clone(),
                 transaction,
                 subscriptions,
+                watched_variables,
             ))
             .await;
 
@@ -132,16 +148,24 @@ async fn exec(
 
         transaction.close();
 
+        watched_variables.unwatch();
+
         Array(result)
     } else {
         SimpleError(Bytes::from_static(b"ERR EXEC without MULTI"))
     }
 }
 
-fn multi(prompt: &[Bytes], transaction: &mut Transaction) -> RespType {
+fn multi(command: &[u8], prompt: &[Bytes], transaction: &mut Transaction) -> RespType {
     if transaction.is_open() {
-        transaction.push(prompt.to_vec());
-        SimpleString(Bytes::from_static(b"QUEUED"))
+        match command {
+            b"multi" => SimpleError(Bytes::from_static(b"ERR MULTI calls can not be nested")),
+            b"watch" => SimpleError(Bytes::from_static(b"ERR WATCH inside MULTI is not allowed")),
+            _ => {
+                transaction.push(prompt.to_vec());
+                SimpleString(Bytes::from_static(b"QUEUED"))
+            }
+        }
     } else {
         transaction.open();
         SimpleString(Bytes::from_static(b"OK"))
@@ -179,19 +203,19 @@ fn ping_in_subscribed_mode() -> RespType {
     ])
 }
 
-async fn type_command(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
+async fn type_command(args: &[Bytes], variable_map: Arc<VariableMap>) -> Option<RespType> {
     let key = args.first()?;
 
     variable_map
-        .read()
+        .read_lock()
         .await
         .get(key)
         .map(Value::get_type_description)
         .map(SimpleString)
 }
 
-async fn set(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
-    let key = args.first()?;
+async fn set(args: &[Bytes], variable_map: Arc<VariableMap>) -> Option<RespType> {
+    let key = args.first()?.clone();
 
     let value = args.get(1)?;
 
@@ -203,40 +227,32 @@ async fn set(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
     let maybe_option = args.get(2).map(Bytes::as_ref);
     let maybe_arg_option = args.get(3).map(|x| get_usize(x.clone()));
 
-    let value = match (maybe_option, maybe_arg_option) {
+    match (maybe_option, maybe_arg_option) {
         (Some(b"EX"), Some(Some(x))) => {
-            Value::with_expiration(inner_value, Duration::new(x as u64, 0))
+            variable_map
+                .insert_with_expiration(key, inner_value, Duration::new(x as u64, 0))
+                .await
         }
         (Some(b"PX"), Some(Some(x))) => {
-            Value::with_expiration(inner_value, Duration::from_millis(x as u64))
+            variable_map
+                .insert_with_expiration(key, inner_value, Duration::from_millis(x as u64))
+                .await
         }
-        _ => Value::new(inner_value),
-    };
-
-    variable_map.write().await.insert(key.clone(), value);
+        _ => variable_map.insert(key, inner_value).await,
+    }
 
     SimpleString(Bytes::from_static(b"OK")).into()
 }
 
-async fn get(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
-    let key = args.first()?;
+async fn get(args: &[Bytes], variable_map: Arc<VariableMap>) -> Option<RespType> {
+    let key = args.first().cloned()?;
 
-    let mut variable_map = variable_map.write().await;
+    let stringified = match variable_map.get_variable_type_if_not_expired(key).await? {
+        VariableType::String(string) => string.clone(),
+        VariableType::Integer(integer) => i64_to_ascii_digit_bytes(integer).into(),
+    };
 
-    let value = variable_map.get(key)?;
-
-    if value.is_expired() {
-        variable_map.remove(key);
-
-        None
-    } else {
-        let stringified = match value.variable_type() {
-            VariableType::String(string) => string.clone(),
-            VariableType::Integer(integer) => i64_to_ascii_digit_bytes(*integer).into(),
-        };
-
-        BulkString(stringified).into()
-    }
+    BulkString(stringified).into()
 }
 
 async fn rpush(args: &[Bytes], list_map: Arc<ListMap>) -> Option<RespType> {
@@ -431,28 +447,14 @@ async fn blpop(
     Array(vec![BulkString(list_name.clone()), BulkString(element)]).into()
 }
 
-async fn incr(args: &[Bytes], variable_map: VariableMap) -> Option<RespType> {
-    let key = args.first()?;
+async fn incr(args: &[Bytes], variable_map: Arc<VariableMap>) -> Option<RespType> {
+    let key = args.first().cloned()?;
 
-    let mut variable_map = variable_map.write().await;
-
-    let value = variable_map
-        .entry(key.clone())
-        .and_modify(|value| {
-            if value.is_expired() {
-                *value = Value::new(VariableType::Integer(0));
-            }
-        })
-        .or_insert(Value::new(VariableType::Integer(0)));
-
-    match value.variable_type_mut() {
+    match variable_map.increment_integer_value(key).await {
         VariableType::String(_) => RespType::SimpleError(Bytes::from_static(
             b"ERR value is not an integer or out of range",
         )),
-        VariableType::Integer(integer) => {
-            *integer += 1;
-            RespType::Integer(*integer)
-        }
+        VariableType::Integer(integer) => RespType::Integer(integer),
     }
     .into()
 }
@@ -500,6 +502,14 @@ async fn publish(args: &[Bytes], pub_sub_client: &mut PubSubClient) -> Option<Re
     Integer(number_of_subscribers as i64).into()
 }
 
-fn watch(_args: &[Bytes]) -> RespType {
+async fn watch(
+    args: &[Bytes],
+    variable_map: Arc<VariableMap>,
+    watched_variables: &mut WatchedVariables,
+) -> RespType {
+    for key in args.iter().cloned() {
+        variable_map.watch(key, watched_variables).await;
+    }
+
     SimpleString(Bytes::from_static(b"OK"))
 }

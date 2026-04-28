@@ -2,15 +2,17 @@ mod commands;
 mod list_map;
 mod pub_sub;
 mod resp_parser;
+mod transaction;
 mod utils;
+mod variable_map;
 
-use std::{collections::HashMap, io, sync::Arc};
+use std::{io, sync::Arc};
 
 use bytes::BytesMut;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::{RwLock, mpsc},
+    sync::mpsc,
 };
 
 use crate::{
@@ -18,18 +20,20 @@ use crate::{
     list_map::ListMap,
     pub_sub::PubSubServer,
     resp_parser::{RespParser, RespType},
-    utils::{Transaction, TransactionRequestManager, VariableMap},
+    transaction::{Transaction, TransactionRequestManager},
+    variable_map::{VariableMap, WatchedVariables},
 };
 
 async fn process_commands(
     stream: TcpStream,
-    variable_map: VariableMap,
+    variable_map: Arc<VariableMap>,
     list_map: Arc<ListMap>,
     trs: TransactionRequestManager,
     pub_sub_manager: PubSubServer,
 ) -> io::Result<()> {
     let mut input = BytesMut::with_capacity(1024);
     let mut transaction = Transaction::new();
+    let mut watched_variables = WatchedVariables::new();
 
     let (mut reader, mut writer) = stream.into_split();
     let (tx, mut rx) = mpsc::unbounded_channel::<RespType>();
@@ -56,6 +60,7 @@ async fn process_commands(
                 list_map.clone(),
                 &mut transaction,
                 &mut pub_sub_client,
+                &mut watched_variables,
             )
             .await
         } else {
@@ -75,7 +80,7 @@ async fn process_commands(
 #[tokio::main]
 async fn main() -> io::Result<()> {
     let listener = TcpListener::bind("127.0.0.1:6379").await?;
-    let variable_map = Arc::new(RwLock::new(HashMap::new()));
+    let variable_map = Arc::new(VariableMap::new());
     let list_map = Arc::new(ListMap::new());
     let transaction_request_singleton = TransactionRequestManager::new();
     let pub_sub_manager = PubSubServer::new();
