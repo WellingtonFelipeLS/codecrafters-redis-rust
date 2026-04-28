@@ -89,6 +89,7 @@ async fn resolve_command_in_standard_mode(
         b"subscribe" => subscribe(args, pub_sub_client).await.unwrap_or(Null),
         b"publish" => publish(args, pub_sub_client).await.unwrap_or(Null),
         b"watch" => watch(args, variable_map, watched_variables).await,
+        b"unwatch" => unwatch(watched_variables),
         _ => Null,
     }
 }
@@ -511,6 +512,12 @@ async fn watch(
     for key in args.iter().cloned() {
         variable_map.watch(key, watched_variables).await;
     }
+
+    SimpleString(Bytes::from_static(b"OK"))
+}
+
+fn unwatch(watched_variables: &mut WatchedVariables) -> RespType {
+    watched_variables.unwatch();
 
     SimpleString(Bytes::from_static(b"OK"))
 }
