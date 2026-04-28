@@ -124,35 +124,36 @@ async fn exec(
     subscriptions: &mut PubSubClient,
     watched_variables: &mut WatchedVariables,
 ) -> RespType {
-    if watched_variables.has_changed() {
-        watched_variables.unwatch();
-        return Null;
-    }
-
-    if let Some(command_queue) = transaction.start().await {
-        let mut result = Vec::new();
-
-        for value in command_queue {
-            let command_result = Box::pin(resolve_command(
-                &value,
-                variable_map.clone(),
-                list_map.clone(),
-                transaction,
-                subscriptions,
-                watched_variables,
-            ))
-            .await;
-
-            result.push(command_result);
+    match transaction.start().await {
+        Some(_) if watched_variables.has_changed() => {
+            watched_variables.unwatch();
+            transaction.close();
+            NullArray
         }
+        Some(command_queue) => {
+            let mut result = Vec::new();
 
-        transaction.close();
+            for value in command_queue {
+                let command_result = Box::pin(resolve_command(
+                    &value,
+                    variable_map.clone(),
+                    list_map.clone(),
+                    transaction,
+                    subscriptions,
+                    watched_variables,
+                ))
+                .await;
 
-        watched_variables.unwatch();
+                result.push(command_result);
+            }
 
-        Array(result)
-    } else {
-        SimpleError(Bytes::from_static(b"ERR EXEC without MULTI"))
+            watched_variables.unwatch();
+
+            transaction.close();
+
+            Array(result)
+        }
+        None => SimpleError(Bytes::from_static(b"ERR EXEC without MULTI")),
     }
 }
 

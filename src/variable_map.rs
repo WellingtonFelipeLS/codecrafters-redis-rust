@@ -197,6 +197,6 @@ impl WatchedVariables {
     }
 
     pub fn has_changed(&mut self) -> bool {
-        self.0.iter_mut().any(|x| *x.borrow_and_update())
+        self.0.iter_mut().any(|x| *x.borrow())
     }
 }
