@@ -68,7 +68,7 @@ async fn resolve_command_in_standard_mode(
             .await
         }
         b"multi" => multi(command, prompt, transaction),
-        b"discard" => discard(transaction),
+        b"discard" => discard(transaction, watched_variables),
         _ if transaction.is_open() => multi(command, prompt, transaction),
         b"echo" => echo(args),
         b"ping" => ping_in_standard_mode(),
@@ -174,8 +174,9 @@ fn multi(command: &[u8], prompt: &[Bytes], transaction: &mut Transaction) -> Res
     }
 }
 
-fn discard(transaction: &mut Transaction) -> RespType {
+fn discard(transaction: &mut Transaction, watched_variables: &mut WatchedVariables) -> RespType {
     if transaction.discard() {
+        watched_variables.unwatch();
         SimpleString(Bytes::from_static(b"OK"))
     } else {
         SimpleError(Bytes::from_static(b"ERR DISCARD without MULTI"))
