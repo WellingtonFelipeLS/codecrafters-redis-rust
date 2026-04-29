@@ -1,8 +1,12 @@
-use std::collections::{BTreeSet, HashMap, hash_map::Entry};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeSet, HashMap, hash_map::Entry},
+};
 
 use bytes::Bytes;
 use tokio::sync::RwLock;
 
+#[derive(Debug)]
 struct SortedSetEntry {
     member: Bytes,
     score: f64,
@@ -23,16 +27,20 @@ impl PartialEq for SortedSetEntry {
 impl Eq for SortedSetEntry {}
 
 impl PartialOrd for SortedSetEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for SortedSetEntry {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        match self.score.partial_cmp(&other.score) {
-            Some(std::cmp::Ordering::Equal) | None => self.member.cmp(&self.member),
-            Some(x) => x,
+    fn cmp(&self, other: &Self) -> Ordering {
+        if self == other {
+            Ordering::Equal
+        } else {
+            match self.score.partial_cmp(&other.score) {
+                Some(Ordering::Equal) | None => self.member.cmp(&other.member),
+                Some(x) => x,
+            }
         }
     }
 }
@@ -49,9 +57,14 @@ impl SortedSet {
     async fn insert(&self, member: Bytes, score: f64) -> usize {
         let mut sorted_set = self.0.write().await;
 
-        sorted_set.replace(SortedSetEntry::new(member, score));
-
-        1
+        if sorted_set
+            .replace(SortedSetEntry::new(member, score))
+            .is_some()
+        {
+            0
+        } else {
+            1
+        }
     }
 }
 

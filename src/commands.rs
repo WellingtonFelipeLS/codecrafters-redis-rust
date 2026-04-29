@@ -533,7 +533,9 @@ fn unwatch(watched_variables: &mut WatchedVariables) -> RespType {
 
 async fn zadd(args: &[Bytes], sorted_sets: Arc<SortedSets>) -> Option<RespType> {
     let (name, score, member) = match args {
-        [a, b, c] if let Some(score) = get_f64(b.clone()) => (a.clone(), score, b.clone()),
+        [name, score, member] if let Some(score) = get_f64(score.clone()) => {
+            (name.clone(), score, member.clone())
+        }
         _ => return None,
     };
 
