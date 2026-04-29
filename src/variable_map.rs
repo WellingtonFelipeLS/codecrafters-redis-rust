@@ -1,12 +1,12 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     time::{Duration, Instant},
 };
 
 use bytes::Bytes;
 use tokio::sync::{
     RwLock, RwLockWriteGuard,
-    watch::{self, Receiver, Sender},
+    broadcast::{self, Receiver, Sender, error::TryRecvError},
 };
 
 pub type Key = Bytes;
@@ -34,7 +34,7 @@ impl Value {
             value,
             instant: None,
             duration: None,
-            sender: watch::channel(false).0,
+            sender: broadcast::channel(1).0,
         }
     }
 
@@ -43,12 +43,14 @@ impl Value {
             value,
             instant: Some(Instant::now()),
             duration: Some(duration),
-            sender: watch::channel(false).0,
+            sender: broadcast::channel(1).0,
         }
     }
 
     fn update(&mut self, new_value: VariableType) {
         self.value = new_value;
+        self.instant = None;
+        self.duration = None;
         let _ = self.sender.send(true);
     }
 
@@ -100,10 +102,10 @@ impl VariableMap {
 
     pub async fn insert(&self, key: Key, new_value: VariableType) {
         match self.0.write().await.entry(key) {
-            std::collections::hash_map::Entry::Occupied(mut occupied_entry) => {
+            Entry::Occupied(mut occupied_entry) => {
                 occupied_entry.get_mut().update(new_value);
             }
-            std::collections::hash_map::Entry::Vacant(vacant_entry) => {
+            Entry::Vacant(vacant_entry) => {
                 vacant_entry.insert(Value::new(new_value));
             }
         };
@@ -116,10 +118,10 @@ impl VariableMap {
         duration: Duration,
     ) {
         match self.0.write().await.entry(key) {
-            std::collections::hash_map::Entry::Occupied(mut occupied_entry) => occupied_entry
+            Entry::Occupied(mut occupied_entry) => occupied_entry
                 .get_mut()
                 .update_with_expiration(new_value, duration),
-            std::collections::hash_map::Entry::Vacant(vacant_entry) => {
+            Entry::Vacant(vacant_entry) => {
                 vacant_entry.insert(Value::with_expiration(new_value, duration));
             }
         };
@@ -182,7 +184,7 @@ impl VariableMap {
             .write()
             .await
             .entry(key)
-            .or_insert(Value::new(placeholder))
+            .or_insert(Value::with_expiration(placeholder, Duration::ZERO))
             .watcher()
     }
 }
@@ -197,6 +199,8 @@ impl WatchedVariables {
     }
 
     pub fn has_changed(&mut self) -> bool {
-        self.0.iter_mut().any(|x| *x.borrow())
+        self.0
+            .iter_mut()
+            .any(|x| matches!(x.try_recv(), Ok(_) | Err(TryRecvError::Closed)))
     }
 }

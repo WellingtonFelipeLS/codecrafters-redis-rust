@@ -2,6 +2,7 @@ mod commands;
 mod list_map;
 mod pub_sub;
 mod resp_parser;
+mod sorted_sets;
 mod transaction;
 mod utils;
 mod variable_map;
@@ -20,6 +21,7 @@ use crate::{
     list_map::ListMap,
     pub_sub::PubSubServer,
     resp_parser::{RespParser, RespType},
+    sorted_sets::SortedSets,
     transaction::{Transaction, TransactionRequestManager},
     variable_map::{VariableMap, WatchedVariables},
 };
@@ -29,7 +31,8 @@ async fn process_commands(
     variable_map: Arc<VariableMap>,
     list_map: Arc<ListMap>,
     trs: TransactionRequestManager,
-    pub_sub_manager: PubSubServer,
+    pub_sub_server: PubSubServer,
+    sorted_set: Arc<SortedSets>,
 ) -> io::Result<()> {
     let mut input = BytesMut::with_capacity(1024);
     let mut transaction = Transaction::new();
@@ -44,7 +47,7 @@ async fn process_commands(
         }
     });
 
-    let mut pub_sub_client = pub_sub_manager.pub_sub_client_factory(tx.clone());
+    let mut pub_sub_client = pub_sub_server.pub_sub_client_factory(tx.clone());
 
     while let Ok(num_bytes_readed) = reader.read_buf(&mut input).await
         && num_bytes_readed != 0
@@ -58,6 +61,7 @@ async fn process_commands(
                 &decoded_prompt,
                 variable_map.clone(),
                 list_map.clone(),
+                sorted_set.clone(),
                 &mut transaction,
                 &mut pub_sub_client,
                 &mut watched_variables,
@@ -84,6 +88,7 @@ async fn main() -> io::Result<()> {
     let list_map = Arc::new(ListMap::new());
     let transaction_request_singleton = TransactionRequestManager::new();
     let pub_sub_manager = PubSubServer::new();
+    let sorted_set = Arc::new(SortedSets::new());
 
     loop {
         match listener.accept().await {
@@ -94,6 +99,7 @@ async fn main() -> io::Result<()> {
                     list_map.clone(),
                     transaction_request_singleton.clone(),
                     pub_sub_manager.clone(),
+                    sorted_set.clone(),
                 ));
             }
             Err(e) => {

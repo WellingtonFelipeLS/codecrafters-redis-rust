@@ -6,6 +6,7 @@ use bytes::{BufMut, Bytes, BytesMut};
 use crate::list_map::ListMap;
 use crate::pub_sub::PubSubClient;
 use crate::resp_parser::RespType::{self, *};
+use crate::sorted_sets::SortedSets;
 use crate::transaction::Transaction;
 use crate::utils::{get_f64, i64_to_ascii_digit_bytes};
 use crate::utils::{get_i64, get_usize};
@@ -15,6 +16,7 @@ pub async fn resolve_command(
     prompt: &[Bytes],
     variable_map: Arc<VariableMap>,
     list_map: Arc<ListMap>,
+    sorted_sets: Arc<SortedSets>,
     transaction: &mut Transaction,
     subscriptions: &mut PubSubClient,
     watched_variables: &mut WatchedVariables,
@@ -37,6 +39,7 @@ pub async fn resolve_command(
             prompt,
             variable_map,
             list_map,
+            sorted_sets,
             transaction,
             subscriptions,
             watched_variables,
@@ -52,6 +55,7 @@ async fn resolve_command_in_standard_mode(
     prompt: &[Bytes],
     variable_map: Arc<VariableMap>,
     list_map: Arc<ListMap>,
+    sorted_sets: Arc<SortedSets>,
     transaction: &mut Transaction,
     pub_sub_client: &mut PubSubClient,
     watched_variables: &mut WatchedVariables,
@@ -61,6 +65,7 @@ async fn resolve_command_in_standard_mode(
             exec(
                 variable_map,
                 list_map,
+                sorted_sets,
                 transaction,
                 pub_sub_client,
                 watched_variables,
@@ -90,6 +95,7 @@ async fn resolve_command_in_standard_mode(
         b"publish" => publish(args, pub_sub_client).await.unwrap_or(Null),
         b"watch" => watch(args, variable_map, watched_variables).await,
         b"unwatch" => unwatch(watched_variables),
+        b"zadd" => zadd(args, sorted_sets).await.unwrap_or(Null),
         _ => Null,
     }
 }
@@ -121,6 +127,7 @@ async fn resolve_command_in_subscribed_mode(
 async fn exec(
     variable_map: Arc<VariableMap>,
     list_map: Arc<ListMap>,
+    sorted_sets: Arc<SortedSets>,
     transaction: &mut Transaction,
     subscriptions: &mut PubSubClient,
     watched_variables: &mut WatchedVariables,
@@ -139,6 +146,7 @@ async fn exec(
                     &value,
                     variable_map.clone(),
                     list_map.clone(),
+                    sorted_sets.clone(),
                     transaction,
                     subscriptions,
                     watched_variables,
@@ -521,4 +529,15 @@ fn unwatch(watched_variables: &mut WatchedVariables) -> RespType {
     watched_variables.unwatch();
 
     SimpleString(Bytes::from_static(b"OK"))
+}
+
+async fn zadd(args: &[Bytes], sorted_sets: Arc<SortedSets>) -> Option<RespType> {
+    let (name, score, member) = match args {
+        [a, b, c] if let Some(score) = get_f64(b.clone()) => (a.clone(), score, b.clone()),
+        _ => return None,
+    };
+
+    let members_added = sorted_sets.insert(name, member, score).await;
+
+    Integer(members_added as i64).into()
 }
