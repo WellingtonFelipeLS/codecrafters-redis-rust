@@ -95,7 +95,7 @@ async fn resolve_command_in_standard_mode(
         b"publish" => publish(args, pub_sub_client).await.unwrap_or(Null),
         b"watch" => watch(args, variable_map, watched_variables).await,
         b"unwatch" => unwatch(watched_variables),
-        b"acl" => acl(args),
+        b"acl" => acl(args).unwrap_or(NullBulkString),
         b"zadd" => zadd(args, sorted_sets).await.unwrap_or(Null),
         b"zrank" => zrank(args, sorted_sets).await.unwrap_or(NullBulkString),
         b"zrange" => zrange(args, sorted_sets).await.unwrap_or(Null),
@@ -584,14 +584,22 @@ async fn zcard(args: &[Bytes], sorted_sets: Arc<SortedSets>) -> Option<RespType>
     Integer(cardinality as i64).into()
 }
 
-fn acl(args: &[Bytes]) -> RespType {
+fn acl(args: &[Bytes]) -> Option<RespType> {
     let command = match args.first() {
         Some(x) => x.to_ascii_lowercase(),
-        None => return Null,
+        None => return None,
     };
 
     match command.as_slice() {
-        b"whoami" => BulkString(Bytes::from_static(b"default")),
-        _ => NullBulkString,
+        b"whoami" => BulkString(Bytes::from_static(b"default")).into(),
+        b"getuser" => match args.get(1).map(Bytes::as_ref)? {
+            b"default" => Array(vec![
+                BulkString(Bytes::from_static(b"flags")),
+                Array(Vec::new()),
+            ])
+            .into(),
+            _ => None,
+        },
+        _ => None,
     }
 }
