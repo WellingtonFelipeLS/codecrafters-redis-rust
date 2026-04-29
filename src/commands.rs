@@ -97,6 +97,7 @@ async fn resolve_command_in_standard_mode(
         b"unwatch" => unwatch(watched_variables),
         b"zadd" => zadd(args, sorted_sets).await.unwrap_or(Null),
         b"zrank" => zrank(args, sorted_sets).await.unwrap_or(NullBulkString),
+        b"zrange" => zrange(args, sorted_sets).await.unwrap_or(Null),
         _ => Null,
     }
 }
@@ -554,4 +555,21 @@ async fn zrank(args: &[Bytes], sorted_sets: Arc<SortedSets>) -> Option<RespType>
     let idx = sorted_sets.index(name, member).await?;
 
     Integer(idx as i64).into()
+}
+
+async fn zrange(args: &[Bytes], sorted_sets: Arc<SortedSets>) -> Option<RespType> {
+    let name = args.first().cloned()?;
+
+    let start_idx = args.get(1).cloned().and_then(get_usize)?;
+
+    let end_idx = args.get(2).cloned().and_then(get_usize)?;
+
+    let members = sorted_sets
+        .range(name, start_idx, end_idx)
+        .await
+        .into_iter()
+        .map(BulkString)
+        .collect();
+
+    Array(members).into()
 }
