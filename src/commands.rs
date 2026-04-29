@@ -596,6 +596,8 @@ fn acl(args: &[Bytes]) -> Option<RespType> {
             b"default" => Array(vec![
                 BulkString(Bytes::from_static(b"flags")),
                 Array(vec![BulkString(Bytes::from_static(b"nopass"))]),
+                BulkString(Bytes::from_static(b"passwords")),
+                Array(Vec::new()),
             ])
             .into(),
             _ => None,
