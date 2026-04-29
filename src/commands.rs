@@ -95,9 +95,11 @@ async fn resolve_command_in_standard_mode(
         b"publish" => publish(args, pub_sub_client).await.unwrap_or(Null),
         b"watch" => watch(args, variable_map, watched_variables).await,
         b"unwatch" => unwatch(watched_variables),
+        b"acl" => acl(args),
         b"zadd" => zadd(args, sorted_sets).await.unwrap_or(Null),
         b"zrank" => zrank(args, sorted_sets).await.unwrap_or(NullBulkString),
         b"zrange" => zrange(args, sorted_sets).await.unwrap_or(Null),
+        b"zcard" => zcard(args, sorted_sets).await.unwrap_or(Null),
         _ => Null,
     }
 }
@@ -572,4 +574,24 @@ async fn zrange(args: &[Bytes], sorted_sets: Arc<SortedSets>) -> Option<RespType
         .collect();
 
     Array(members).into()
+}
+
+async fn zcard(args: &[Bytes], sorted_sets: Arc<SortedSets>) -> Option<RespType> {
+    let name = args.first().cloned()?;
+
+    let cardinality = sorted_sets.len(name).await;
+
+    Integer(cardinality as i64).into()
+}
+
+fn acl(args: &[Bytes]) -> RespType {
+    let command = match args.first() {
+        Some(x) => x.to_ascii_lowercase(),
+        None => return Null,
+    };
+
+    match command.as_slice() {
+        b"whoami" => BulkString(Bytes::from_static(b"default")),
+        _ => NullBulkString,
+    }
 }

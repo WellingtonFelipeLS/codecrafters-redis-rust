@@ -33,6 +33,7 @@ impl PartialOrd for SortedSetEntry {
 }
 
 impl Ord for SortedSetEntry {
+    // TODO: Inconsistent
     fn cmp(&self, other: &Self) -> Ordering {
         if self == other {
             Ordering::Equal
@@ -45,6 +46,7 @@ impl Ord for SortedSetEntry {
     }
 }
 
+// TODO: Use Skip Lists Instead
 struct SortedSet(RwLock<BTreeSet<SortedSetEntry>>);
 
 impl SortedSet {
@@ -61,8 +63,10 @@ impl SortedSet {
             .replace(SortedSetEntry::new(member, score))
             .is_some()
         {
+            println!("{sorted_set:?}");
             0
         } else {
+            println!("{sorted_set:?}");
             1
         }
     }
@@ -85,7 +89,7 @@ impl SortedSet {
 
         let stop = if stop.is_negative() {
             let idx = stop + len;
-            idx.clamp(0, len)
+            idx.clamp(0, len - 1)
         } else {
             stop
         } as usize;
@@ -100,6 +104,10 @@ impl SortedSet {
             .take(stop - start + 1)
             .map(|x| x.member.clone())
             .collect()
+    }
+
+    async fn len(&self) -> usize {
+        self.0.read().await.len()
     }
 }
 
@@ -135,6 +143,13 @@ impl SortedSets {
         match self.0.read().await.get(&name) {
             Some(sorted_set) => sorted_set.range(start, stop).await,
             None => Vec::new(),
+        }
+    }
+
+    pub async fn len(&self, name: Bytes) -> usize {
+        match self.0.read().await.get(&name) {
+            Some(sorted_set) => sorted_set.len().await,
+            None => 0,
         }
     }
 }
