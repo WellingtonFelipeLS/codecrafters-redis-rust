@@ -96,6 +96,7 @@ async fn resolve_command_in_standard_mode(
         b"watch" => watch(args, variable_map, watched_variables).await,
         b"unwatch" => unwatch(watched_variables),
         b"zadd" => zadd(args, sorted_sets).await.unwrap_or(Null),
+        b"zrank" => zrank(args, sorted_sets).await.unwrap_or(NullBulkString),
         _ => Null,
     }
 }
@@ -542,4 +543,15 @@ async fn zadd(args: &[Bytes], sorted_sets: Arc<SortedSets>) -> Option<RespType> 
     let members_added = sorted_sets.insert(name, member, score).await;
 
     Integer(members_added as i64).into()
+}
+
+async fn zrank(args: &[Bytes], sorted_sets: Arc<SortedSets>) -> Option<RespType> {
+    let (name, member) = match args {
+        [name, member] => (name.clone(), member.clone()),
+        _ => return None,
+    };
+
+    let idx = sorted_sets.index(name, member).await?;
+
+    Integer(idx as i64).into()
 }

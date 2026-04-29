@@ -66,6 +66,10 @@ impl SortedSet {
             1
         }
     }
+
+    async fn index(&self, member: Bytes) -> Option<usize> {
+        self.0.read().await.iter().position(|x| x.member == member)
+    }
 }
 
 pub struct SortedSets(RwLock<HashMap<Bytes, SortedSet>>);
@@ -90,5 +94,9 @@ impl SortedSets {
                 }
             }
         }
+    }
+
+    pub async fn index(&self, name: Bytes, member: Bytes) -> Option<usize> {
+        self.0.read().await.get(&name)?.index(member).await
     }
 }
