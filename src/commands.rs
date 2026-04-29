@@ -560,12 +560,12 @@ async fn zrank(args: &[Bytes], sorted_sets: Arc<SortedSets>) -> Option<RespType>
 async fn zrange(args: &[Bytes], sorted_sets: Arc<SortedSets>) -> Option<RespType> {
     let name = args.first().cloned()?;
 
-    let start_idx = args.get(1).cloned().and_then(get_usize)?;
+    let start = args.get(1).cloned().and_then(get_i64)?;
 
-    let end_idx = args.get(2).cloned().and_then(get_usize)?;
+    let stop = args.get(2).cloned().and_then(get_i64)?;
 
     let members = sorted_sets
-        .range(name, start_idx, end_idx)
+        .range(name, start, stop)
         .await
         .into_iter()
         .map(BulkString)

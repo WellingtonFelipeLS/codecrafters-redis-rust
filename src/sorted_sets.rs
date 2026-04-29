@@ -71,19 +71,33 @@ impl SortedSet {
         self.0.read().await.iter().position(|x| x.member == member)
     }
 
-    async fn range(&self, start_idx: usize, end_idx: usize) -> Vec<Bytes> {
+    async fn range(&self, start: i64, stop: i64) -> Vec<Bytes> {
         let sorted_set = self.0.read().await;
 
-        if start_idx >= sorted_set.len() || start_idx > end_idx {
+        let len = sorted_set.len() as i64;
+
+        let start = if start.is_negative() {
+            let idx = start + len;
+            if idx.is_negative() { 0 } else { idx }
+        } else {
+            start
+        } as usize;
+
+        let stop = if stop.is_negative() {
+            let idx = stop + len;
+            idx.clamp(0, len)
+        } else {
+            stop
+        } as usize;
+
+        if start >= sorted_set.len() || start > stop {
             return Vec::new();
         }
 
-        let end_idx = end_idx.min(sorted_set.len());
-
         sorted_set
             .iter()
-            .skip(start_idx)
-            .take(end_idx - start_idx + 1)
+            .skip(start)
+            .take(stop - start + 1)
             .map(|x| x.member.clone())
             .collect()
     }
@@ -117,9 +131,9 @@ impl SortedSets {
         self.0.read().await.get(&name)?.index(member).await
     }
 
-    pub async fn range(&self, name: Bytes, start_idx: usize, end_idx: usize) -> Vec<Bytes> {
+    pub async fn range(&self, name: Bytes, start: i64, stop: i64) -> Vec<Bytes> {
         match self.0.read().await.get(&name) {
-            Some(sorted_set) => sorted_set.range(start_idx, end_idx).await,
+            Some(sorted_set) => sorted_set.range(start, stop).await,
             None => Vec::new(),
         }
     }
