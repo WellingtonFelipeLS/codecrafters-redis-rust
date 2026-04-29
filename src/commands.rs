@@ -595,7 +595,7 @@ fn acl(args: &[Bytes]) -> Option<RespType> {
         b"getuser" => match args.get(1).map(Bytes::as_ref)? {
             b"default" => Array(vec![
                 BulkString(Bytes::from_static(b"flags")),
-                Array(Vec::new()),
+                Array(vec![BulkString(Bytes::from_static(b"nopass"))]),
             ])
             .into(),
             _ => None,
